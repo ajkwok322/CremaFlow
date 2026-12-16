@@ -8,7 +8,7 @@
 
 ## 下载与安装到 Decaid
 
-- **最新正式包**：前往 [Latest Release 发行页](https://github.com/ajkwok322/CremaFlow/releases/latest) 下载最新的 `cremaflow-*.zip`（当前最新：`v1.0.12`）。
+- **最新正式包**：前往 [Latest Release 发行页](https://github.com/ajkwok322/CremaFlow/releases/latest) 下载最新的 `cremaflow-*.zip`（当前最新：`v1.0.13`）。
 - **安装方式 1（GitHub Release，推荐）**：打开 Decaid → **Skins → 右上角齿轮 → Install skin → GitHub Release**，仓库填 `ajkwok322/CremaFlow`，**Asset 留空**（自动匹配最新 `.zip` 并支持后续一键检查更新；请勿填写带版本号的文件名）。
 - **安装方式 2（本地 ZIP）**：若无法直连 GitHub，可从 [发行页](https://github.com/ajkwok322/CremaFlow/releases/latest) 手动下载最新 `.zip`（保持 ZIP 格式不要解压），在 Decaid 皮肤管理里选择 **ZIP file** 导入并启用 **「映杯 · 鎏金」**。
 
