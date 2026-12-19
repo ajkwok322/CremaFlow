@@ -1,0 +1,66 @@
+/* Dual Theme Tokens: CremaGlass (映杯 · 宣纸赤陶) & NakedFlow (鎏金 · 深焙香槟) — Atelier Edition */
+
+:root,
+[data-theme="crema"] {
+  --bg: #f3efe6;
+  --bg-elevated: #ece6da;
+  --bg-subtle: rgba(35, 31, 28, 0.032);
+  --surface-pill: rgba(255, 253, 249, 0.72);
+  --surface-pill-hover: rgba(255, 253, 249, 0.96);
+  --ink: #2b2520;
+  --ink-soft: #645a50;
+  --ink-muted: #908478;
+  --line: rgba(43, 37, 32, 0.1);
+  --line-strong: rgba(43, 37, 32, 0.22);
+
+  --accent: #b85236;
+  --accent-soft: rgba(184, 82, 54, 0.11);
+  --accent-ink: #faf7f2;
+  --accent-shadow: 0 8px 22px rgba(184, 82, 54, 0.2);
+
+  --ok: #558570;
+  --pressure: #558570;
+  --flow: #587996;
+  --temp: #b5686b;
+  --cup-flow: #a67c56;
+  --weight: #b85236;
+  --ghost: rgba(95, 86, 77, 0.3);
+
+  --font-display: Georgia, "Songti SC", "Noto Serif SC", "STSong", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --vignette: none;
+}
+
+[data-theme="naked"] {
+  --bg: #121110;
+  --bg-elevated: #181614;
+  --bg-subtle: rgba(216, 185, 130, 0.032);
+  --surface-pill: rgba(26, 24, 21, 0.78);
+  --surface-pill-hover: rgba(38, 34, 29, 0.94);
+  --ink: #dcd3c4;
+  --ink-soft: #9e9486;
+  --ink-muted: #6f665b;
+  --line: rgba(216, 185, 130, 0.11);
+  --line-strong: rgba(216, 185, 130, 0.34);
+
+  --accent: #dfc088;
+  --accent-soft: rgba(223, 192, 136, 0.11);
+  --accent-ink: #141210;
+  --accent-shadow: 0 6px 24px rgba(223, 192, 136, 0.2);
+
+  --ok: #6ea38e;
+  --pressure: #6ea38e;
+  --flow: #6d8fae;
+  --temp: #b06d72;
+  --cup-flow: #b38659;
+  --weight: #dfc088;
+  --ghost: rgba(220, 211, 196, 0.24);
+
+  --font-display: Georgia, "Songti SC", "Noto Serif SC", "STSong", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --vignette: none;
+}

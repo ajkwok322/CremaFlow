@@ -1,0 +1,698 @@
+// High-DPI dual-axis 5-curve live telemetry, plan curve & history scrubbing chart
+
+export function computeShotMilestones(samples = [], profile = null) {
+  if (!Array.isArray(samples) || !samples.length) {
+    return { firstDropT: null, brewStartT: null, peakT: null, peakP: 0, totalT: 0, flowT: 0 };
+  }
+  const totalT = Number(samples[samples.length - 1]?.t) || 0;
+  let firstDropT = null;
+  let peakP = -1;
+  let peakT = null;
+  for (const s of samples) {
+    const t = Number(s.t) || 0;
+    const w = Number(s.weight) || 0;
+    const cf = Number(s.cupFlow) || 0;
+    const p = Number(s.pressure) || 0;
+    if (firstDropT === null && (w >= 0.3 || cf >= 0.15)) {
+      firstDropT = +t.toFixed(1);
+    }
+    if (p > peakP) {
+      peakP = p;
+      peakT = +t.toFixed(1);
+    }
+  }
+  const preEnd = Number(profile?.preinfusionEnd) || Number(profile?.steps?.[0]?.duration) || 0;
+  const brewStartT = preEnd > 0 && preEnd < totalT ? +preEnd.toFixed(1) : null;
+  const flowT = firstDropT !== null && totalT > firstDropT ? +(totalT - firstDropT).toFixed(1) : 0;
+  return { firstDropT, brewStartT, peakT, peakP: peakP > 0 ? +peakP.toFixed(2) : 0, totalT: +totalT.toFixed(1), flowT };
+}
+
+export function computeStageDeltas(samples = [], profile = null) {
+  const steps = Array.isArray(profile?.steps) ? profile.steps : [];
+  if (!steps.length) return [];
+  let cursor = 0;
+  return steps.map((step, idx) => {
+    const dur = Math.max(1, Number(step.duration) || 1);
+    const start = cursor;
+    const end = cursor + dur;
+    cursor = end;
+    const seg = samples.filter((s) => Number(s.t) >= start && Number(s.t) <= end);
+    const isFlow = step.pump === 'flow';
+    const target = isFlow ? Number(step.flow) || 0 : Number(step.pressure) || 0;
+    let avgDelta = null;
+    if (seg.length >= 2) {
+      const sum = seg.reduce((acc, pt) => {
+        const actual = isFlow ? Number(pt.flow) || 0 : Number(pt.pressure) || 0;
+        return acc + Math.abs(actual - target);
+      }, 0);
+      avgDelta = +(sum / seg.length).toFixed(2);
+    }
+    return {
+      index: idx,
+      start,
+      end,
+      duration: dur,
+      isFlow,
+      target,
+      unit: isFlow ? 'mL/s' : 'bar',
+      avgDelta,
+      reached: seg.length > 0,
+    };
+  });
+}
+
+export class TelemetryChart {
+  constructor(canvas, { onScrub = null } = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.onScrub = onScrub;
+    this.scrubT = null;
+    this.lastDrawArgs = null;
+
+    if (onScrub) {
+      const handlePointer = (ev) => {
+        if (!this.lastDrawArgs) return;
+        const rect = this.canvas.getBoundingClientRect();
+        const x = ev.clientX - rect.left;
+        const padL = 62;
+        const padR = 40;
+        const plotW = Math.max(10, rect.width - padL - padR);
+        const ratio = Math.max(0, Math.min(1, (x - padL) / plotW));
+        const maxT = this.lastDrawArgs.maxT || 30;
+        this.scrubT = Number((ratio * maxT).toFixed(1));
+        this.draw(this.lastDrawArgs);
+        this.onScrub(this.scrubT);
+      };
+      this.canvas.addEventListener('pointerdown', handlePointer);
+      this.canvas.addEventListener('pointermove', (ev) => {
+        if (ev.buttons === 1) handlePointer(ev);
+      });
+    }
+  }
+
+  draw(args) {
+    this.lastDrawArgs = args;
+    const {
+      samples = [],
+      ghostSamples = [],
+      showGhost = true,
+      preinfusionEnd = 6,
+      targetYield = 36,
+      theme = 'crema',
+      preinfusionLabel = '6s PREINFUSION',
+      profileSteps = null,
+      activeStageIndex = -1,
+      firstDropT = null,
+      firstDropLabel = '',
+      localizeStep = null,
+      showResistance = false,
+    } = args;
+
+    const dpr = window.devicePixelRatio || 1;
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(200, Math.floor(rect.width));
+    const h = Math.max(130, Math.floor(rect.height));
+
+    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const styles = getComputedStyle(document.documentElement);
+    const colLine = styles.getPropertyValue('--line').trim();
+    const colMuted = styles.getPropertyValue('--ink-soft').trim();
+    const colPressure = styles.getPropertyValue('--pressure').trim();
+    const colFlow = styles.getPropertyValue('--flow').trim();
+    const colTemp = styles.getPropertyValue('--temp').trim();
+    const colCupFlow = styles.getPropertyValue('--cup-flow').trim();
+    const colWeight = styles.getPropertyValue('--weight').trim();
+    const colGhost = styles.getPropertyValue('--ghost').trim();
+    const colAccent = styles.getPropertyValue('--accent').trim();
+
+    const hasStageBands = Array.isArray(profileSteps) && profileSteps.length > 0;
+    const padL = 62;
+    const padR = 40;
+    const padT = hasStageBands ? 24 : 20;
+    const padB = 24;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    const maxSampleT = samples.length ? samples[samples.length - 1].t : 0;
+    const maxGhostT = showGhost && ghostSamples.length ? ghostSamples[ghostSamples.length - 1].t : 0;
+    const maxPlanT = hasStageBands
+      ? profileSteps.reduce((acc, s) => acc + Math.max(1, Number(s.duration) || 1), 0)
+      : 0;
+    const maxT = Math.max(20, Math.ceil(Math.max(maxSampleT, maxGhostT, maxPlanT ? Math.min(maxPlanT, 45) : 30) / 5) * 5);
+    this.lastDrawArgs.maxT = maxT;
+
+    let maxLeft = 10;
+    for (const point of samples) {
+      for (const value of [point.pressure, point.flow, point.cupFlow]) {
+        if (Number.isFinite(value)) maxLeft = Math.max(maxLeft, Math.ceil(value / 5) * 5);
+      }
+    }
+    const maxRight = Math.max(40, Math.ceil(targetYield / 10) * 10 + 10);
+
+    const xOf = (t) => padL + (Math.max(0, Math.min(maxT, t)) / maxT) * plotW;
+    const yLeft = (v) => padT + plotH - (Math.max(0, Math.min(maxLeft, v)) / maxLeft) * plotH;
+    const yRight = (v) => padT + plotH - (Math.max(0, Math.min(maxRight, v)) / maxRight) * plotH;
+
+    let minTemp = 70;
+    let maxTemp = 100;
+    for (const point of samples) {
+      if (!Number.isFinite(point.temp)) continue;
+      minTemp = Math.min(minTemp, Math.floor(point.temp / 10) * 10);
+      maxTemp = Math.max(maxTemp, Math.ceil(point.temp / 10) * 10);
+    }
+    const tempStep = Math.max(10, Math.ceil((maxTemp - minTemp) / 30) * 10);
+    const yTemp = (deg) => yLeft(maxLeft * (0.35 + ((deg - minTemp) / (tempStep * 3)) * 0.6));
+
+    // Stage top header bands & active stage highlight (Atelier warm accent)
+    if (hasStageBands) {
+      let tCursor = 0;
+      let lastLabelRight = padL - 6;
+      const stageFont = '500 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+      const visibleSteps = profileSteps.slice(0, 5);
+      visibleSteps.forEach((step, idx) => {
+        const dur = Math.max(1, Number(step.duration) || 1);
+        const sStart = tCursor;
+        const sEnd = Math.min(maxT, tCursor + dur);
+        tCursor += dur;
+        if (sStart >= maxT) return;
+        const x1 = xOf(sStart);
+        const x2 = xOf(sEnd);
+        const segW = x2 - x1;
+        if (segW < 12) return;
+        const isActive = idx === activeStageIndex;
+        ctx.save();
+        if (isActive) {
+          ctx.fillStyle = theme === 'naked' ? 'rgba(226, 195, 138, 0.075)' : 'rgba(192, 84, 54, 0.065)';
+          ctx.fillRect(x1, padT, segW, plotH);
+          ctx.fillStyle = colAccent;
+          ctx.fillRect(x1 + 1, padT - 2, Math.max(2, segW - 2), 2.2);
+        } else {
+          ctx.fillStyle = idx % 2 === 0
+            ? (theme === 'naked' ? 'rgba(255, 255, 255, 0.016)' : 'rgba(31, 28, 25, 0.018)')
+            : (theme === 'naked' ? 'rgba(226, 195, 138, 0.028)' : 'rgba(192, 84, 54, 0.026)');
+          ctx.fillRect(x1, padT, segW, plotH);
+        }
+        if (idx > 0) {
+          ctx.strokeStyle = colLine;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x1, padT);
+          ctx.lineTo(x1, padT + plotH);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+        ctx.save();
+        ctx.font = stageFont;
+        ctx.fillStyle = isActive ? colAccent : colMuted;
+        ctx.textAlign = 'center';
+        const rawLabel = localizeStep ? localizeStep(step.name) : (step.name?.zh || step.name?.en || `Step ${idx + 1}`);
+        const numPrefix = String(idx + 1).padStart(2, '0') + ' ';
+        // Never pass maxWidth to fillText (which squishes glyphs into a fake condensed font).
+        // Truncate cleanly with ellipsis when a stage segment is narrow, and skip if overlapping.
+        const availW = segW - 6;
+        if (availW >= 26) {
+          let label = numPrefix + String(rawLabel || '').trim();
+          if (ctx.measureText(label).width > availW) {
+            while (label.length > 1 && ctx.measureText(label + '…').width > availW) {
+              label = label.slice(0, -1);
+            }
+            label = label.length > 0 ? label + '…' : '';
+          }
+          if (label) {
+            const drawW = ctx.measureText(label).width;
+            const cx = x1 + segW / 2;
+            const leftEdge = cx - drawW / 2;
+            const rightEdge = cx + drawW / 2;
+            if (leftEdge >= lastLabelRight + 6 && rightEdge <= w - padR + 2) {
+              ctx.fillText(label, cx, padT - 7);
+              lastLabelRight = rightEdge;
+            }
+          }
+        }
+        ctx.restore();
+      });
+    }
+
+    // Minimalist 3 hairline horizontal gridlines (0%, 50%, 100%)
+    ctx.font = '10px ui-monospace, SFMono-Regular, monospace';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 2; i++) {
+      const valL = (i * maxLeft) / 2;
+      const valR = Math.round((maxRight / 2) * i);
+      const y = yLeft(valL);
+      ctx.strokeStyle = colLine;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+
+      ctx.fillStyle = colMuted;
+      ctx.textAlign = 'right';
+      ctx.fillText(String(valL), padL - 7, y + 3.5);
+      ctx.textAlign = 'left';
+      ctx.fillText(`${valR}g`, w - padR + 7, y + 3.5);
+    }
+
+    ctx.fillStyle = colTemp;
+    ctx.textAlign = 'left';
+    for (let index = 0; index <= 3; index++) {
+      const temp = minTemp + index * tempStep;
+      ctx.fillText(temp + '°', 3, yTemp(temp) + 3.5);
+    }
+
+    // X-axis ticks
+    ctx.textAlign = 'center';
+    const tickSeconds = Math.max(5, Math.ceil(maxT / Math.max(1, Math.floor(plotW / 46)) / 5) * 5);
+    for (let t = 0; t <= maxT; t += tickSeconds) {
+      const x = xOf(t);
+      ctx.fillStyle = colMuted;
+      ctx.fillText(`${t}s`, x, h - 7);
+    }
+
+    // Planned target dashed overlay from profile steps
+    if (hasStageBands) {
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.4;
+      let tc = 0;
+      for (const step of profileSteps) {
+        const dur = Math.max(1, Number(step.duration) || 1);
+        const sStart = tc;
+        const sEnd = Math.min(maxT, tc + dur);
+        tc += dur;
+        if (sStart >= maxT) break;
+        const isFlow = step.pump === 'flow';
+        const val = isFlow ? Number(step.flow) || 0 : Number(step.pressure) || 0;
+        const y = yLeft(val);
+        ctx.strokeStyle = isFlow
+          ? (theme === 'naked' ? 'rgba(76,168,245,0.45)' : 'rgba(75,117,154,0.38)')
+          : (theme === 'naked' ? 'rgba(255,255,255,0.38)' : 'rgba(35,31,28,0.28)');
+        ctx.beginPath();
+        ctx.moveTo(xOf(sStart), y);
+        ctx.lineTo(xOf(sEnd), y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Preinfusion vertical dashed line (only when stage bands not shown to reduce clutter, or subtle)
+    if (!hasStageBands && preinfusionEnd > 0 && preinfusionEnd < maxT) {
+      const px = xOf(preinfusionEnd);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = theme === 'naked' ? 'rgba(216,185,130,0.42)' : 'rgba(35,31,28,0.28)';
+      ctx.beginPath();
+      ctx.moveTo(px, padT);
+      ctx.lineTo(px, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = colMuted;
+      ctx.textAlign = 'left';
+      ctx.font = '10.5px ui-monospace, monospace';
+      const labelWidth = ctx.measureText(preinfusionLabel).width;
+      ctx.fillText(preinfusionLabel, Math.max(padL, Math.min(px + 6, w - padR - labelWidth)), padT + 10, plotW);
+    }
+
+    // First Drop refined vertical marker + champagne dot
+    if (Number.isFinite(firstDropT) && firstDropT > 0 && firstDropT <= maxT) {
+      const fx = xOf(firstDropT);
+      ctx.save();
+      ctx.setLineDash([2, 3]);
+      ctx.strokeStyle = theme === 'naked' ? 'rgba(223,192,136,0.42)' : 'rgba(184,82,54,0.38)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(fx, padT);
+      ctx.lineTo(fx, padT + plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = colAccent;
+      ctx.beginPath();
+      ctx.arc(fx, padT + plotH, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      const text = firstDropLabel || `First drop ${firstDropT.toFixed(1)}s`;
+      ctx.save();
+      ctx.font = '10px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.fillStyle = colAccent;
+      const tw = ctx.measureText(text).width;
+      const placeLeft = fx - padL > tw + 12;
+      ctx.textAlign = placeLeft ? 'right' : 'left';
+      const yOffset = !hasStageBands && preinfusionEnd > 0 && Math.abs(xOf(preinfusionEnd) - fx) < 76 ? padT + 26 : padT + 13;
+      ctx.fillText(text, placeLeft ? fx - 6 : fx + 6, yOffset);
+      ctx.restore();
+    }
+
+    const drawSeries = (arr, getY, color, width = 2.0, dashed = false, fillGrad = false, alpha = 1, glowDot = false) => {
+      if (!arr || arr.length < 2) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (dashed) ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      let gap = true;
+      let lastValid = null;
+      arr.forEach((pt) => {
+        const x = xOf(pt.t);
+        const y = getY(pt);
+        if (!Number.isFinite(y)) {
+          gap = true;
+          return;
+        }
+        if (gap) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+        gap = false;
+        lastValid = { x, y };
+      });
+      ctx.stroke();
+
+      if (fillGrad && arr.every((pt) => Number.isFinite(getY(pt)))) {
+        const last = arr[arr.length - 1];
+        ctx.lineTo(xOf(last.t), padT + plotH);
+        ctx.lineTo(xOf(arr[0].t), padT + plotH);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+        grad.addColorStop(0, fillGrad === 'pressure'
+          ? (theme === 'naked' ? 'rgba(110,163,142,0.16)' : 'rgba(85,133,112,0.12)')
+          : (theme === 'naked' ? 'rgba(223,192,136,0.2)' : 'rgba(184,82,54,0.12)'));
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+      if (glowDot && lastValid) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(lastValid.x, lastValid.y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.24;
+        ctx.beginPath();
+        ctx.arc(lastValid.x, lastValid.y, 8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    // Ghost Shot overlay
+    if (showGhost && ghostSamples.length > 1) {
+      drawSeries(ghostSamples, (p) => yLeft(p.pressure), colGhost, 1.3, true, false, 0.7);
+      drawSeries(ghostSamples, (p) => yRight(p.weight), colGhost, 1.3, true, false, 0.7);
+    }
+
+    // Secondary curves (thinner, lower opacity)
+    drawSeries(samples, (p) => yTemp(p.temp), colTemp, 1.3, false, false, 0.58);
+    drawSeries(samples, (p) => yLeft(p.cupFlow), colCupFlow, 1.4, false, false, 0.72);
+    drawSeries(samples, (p) => yLeft(p.flow), colFlow, 1.45, false, false, 0.68);
+    // Primary curves (Pressure + Weight with subtle glow area & endpoint dot)
+    drawSeries(samples, (p) => yLeft(p.pressure), colPressure, 2.3, false, 'pressure', 0.98, true);
+    drawSeries(samples, (p) => yRight(p.weight), colWeight, 2.3, false, 'weight', 1, true);
+
+    // Dynamic live cursor at latest sample
+    if (samples.length > 1 && this.scrubT === null) {
+      const lx = xOf(samples[samples.length - 1].t);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = theme === 'naked' ? 'rgba(226,195,138,0.45)' : 'rgba(192,84,54,0.38)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(lx, padT);
+      ctx.lineTo(lx, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Optional Puck Resistance curve (R = P / max(0.45, F)^2, clamped to left axis)
+    if (showResistance && samples.length > 2) {
+      const resSeries = samples.map((pt) => {
+        const p = Number(pt.pressure) || 0;
+        const f = Math.max(0.45, Number(pt.flow) || 0);
+        const rVal = p > 0.3 ? Math.min(maxLeft, (p / (f * f)) * 2.2) : NaN;
+        return { t: pt.t, r: rVal };
+      });
+      drawSeries(resSeries, (pt) => (Number.isFinite(pt.r) ? yLeft(pt.r) : NaN), colAccent, 1.8, true, false, 0.85);
+    }
+
+    // Scrub line for History / Recap view
+    if (this.scrubT !== null) {
+      const sx = xOf(this.scrubT);
+      ctx.save();
+      ctx.strokeStyle = theme === 'naked' ? '#d8b982' : '#c2593b';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, padT);
+      ctx.lineTo(sx, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+}
+
+export function profilePath(profile, width, height) {
+  const steps = profile?.steps || [];
+  const duration = steps.reduce((total, step) => total + Math.max(0.1, step.duration), 0);
+  let elapsed = 0;
+  let path = 'M0 ' + height;
+  for (const step of steps) {
+    const seconds = Math.max(0.1, step.duration);
+    const ratio = step.pump === 'flow' ? step.flow / 8 : step.pressure / 12;
+    const top = (height * (1 - Math.min(1, Math.max(0, ratio)))).toFixed(1);
+    const start = ((width * (elapsed + seconds * 0.2)) / duration).toFixed(1);
+    elapsed += seconds;
+    path += ` L${start} ${top} H${((width * elapsed) / duration).toFixed(1)}`;
+  }
+  return path;
+}
+
+export function renderMiniProfileSVG(profile, theme, lang = 'zh') {
+  const steps = profile?.steps || [];
+  const pCol = theme === 'naked' ? '#38d399' : '#3d8b68';
+  const aCol = theme === 'naked' ? '#d8b982' : '#c2593b';
+  const gridCol = theme === 'naked' ? 'rgba(255,255,255,0.08)' : 'rgba(35,31,28,0.09)';
+  const txtCol = theme === 'naked' ? '#7f7c76' : '#8b8075';
+  const labelOf = (idx, fallback) =>
+    String(steps[idx]?.name?.[lang] || steps[idx]?.name?.zh || fallback)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;');
+
+  return `
+  <svg viewBox="0 0 600 100" class="w-full h-full" preserveAspectRatio="none">
+    <line x1="0" y1="22" x2="600" y2="22" stroke="${gridCol}" stroke-width="1" />
+    <line x1="0" y1="54" x2="600" y2="54" stroke="${gridCol}" stroke-width="1" />
+    <line x1="0" y1="78" x2="600" y2="78" stroke="${gridCol}" stroke-width="1" />
+    <defs>
+      <linearGradient id="miniGrad" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="${pCol}" />
+        <stop offset="55%" stop-color="${aCol}" />
+        <stop offset="100%" stop-color="${aCol}" />
+      </linearGradient>
+    </defs>
+    <path transform="translate(8 8)" d="${profilePath(profile, 584, 70)}"
+          fill="none" stroke="url(#miniGrad)" stroke-width="2.8" stroke-linecap="round" />
+    <text x="72" y="95" text-anchor="middle" fill="${txtCol}" font-size="11">${labelOf(0, 'Preinfusion')}</text>
+    <text x="300" y="95" text-anchor="middle" fill="${txtCol}" font-size="11">${labelOf(1, 'Extract')}</text>
+    <text x="520" y="95" text-anchor="middle" fill="${txtCol}" font-size="11">${labelOf(2, 'Decline')}</text>
+  </svg>`;
+}
+
+export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 36, localizeStep = null, editMode = false) {
+  const steps = Array.isArray(profile?.steps) && profile.steps.length ? profile.steps : [];
+  const totalDur = Math.max(10, steps.reduce((acc, s) => acc + Math.max(1, Number(s.duration) || 1), 0));
+  const maxY = Math.max(10, ...steps.map((s) => (s.pump === 'flow' ? Number(s.flow) || 0 : Number(s.pressure) || 0)));
+  const maxG = Math.max(40, Math.ceil((Number(targetYield) || 36) / 10) * 10);
+
+  const W = 640;
+  const H = 224;
+  const padL = 34;
+  const padR = 38;
+  const padT = 24;
+  const padB = 22;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const xOf = (t) => padL + (t / totalDur) * plotW;
+  const yOf = (v) => padT + plotH - (Math.max(0, Math.min(maxY, v)) / maxY) * plotH;
+
+  const gridCol = theme === 'naked' ? 'rgba(226,195,138,0.09)' : 'rgba(31,28,25,0.08)';
+  const txtCol = theme === 'naked' ? '#8e8477' : '#7a7066';
+  const flowCol = theme === 'naked' ? '#6d95b8' : '#4f7494';
+  const pressCol = theme === 'naked' ? '#6ea892' : '#4d826c';
+  const accentCol = theme === 'naked' ? '#e2c38a' : '#c05436';
+  const weightCol = theme === 'naked' ? 'rgba(226,195,138,0.52)' : 'rgba(192,84,54,0.46)';
+  const bandA = theme === 'naked' ? 'rgba(255,255,255,0.018)' : 'rgba(31,28,25,0.018)';
+  const bandB = theme === 'naked' ? 'rgba(226,195,138,0.032)' : 'rgba(192,84,54,0.032)';
+
+  let gridSvg = '';
+  let yLabelsHtml = '';
+  const yTicks = 4;
+  for (let i = 0; i <= yTicks; i++) {
+    const val = (maxY / yTicks) * i;
+    const gVal = Math.round((maxG / yTicks) * i);
+    const y = yOf(val);
+    const topPct = ((y / H) * 100).toFixed(2);
+    gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${gridCol}" stroke-width="1" vector-effect="non-scaling-stroke" />`;
+    if (i % 2 === 0 || yTicks === 4) {
+      yLabelsHtml += `<span class="plan-axis-y is-left tabular" style="top:${topPct}%;">${val % 1 === 0 ? val : val.toFixed(1)}</span>`;
+      if (i % 2 === 0) {
+        yLabelsHtml += `<span class="plan-axis-y is-right tabular" style="top:${topPct}%;">${gVal}g</span>`;
+      }
+    }
+  }
+
+  let cursor = 0;
+  let bandsSvg = '';
+  let segsSvg = '';
+  let areaPath = `M ${padL.toFixed(1)} ${(padT + plotH).toFixed(1)}`;
+  let dividersSvg = '';
+  let stageLabelsHtml = '';
+  let handlesSvg = '';
+  let prevX = padL;
+  let prevY = yOf(0);
+  let lastCol = pressCol;
+  let lastLabelRight = padL - 4;
+
+  const estTextW = (str) => {
+    let w = 0;
+    for (const ch of String(str || '')) {
+      w += ch.charCodeAt(0) > 127 ? 10.5 : 6.2;
+    }
+    return w;
+  };
+
+  steps.forEach((step, idx) => {
+    const dur = Math.max(1, Number(step.duration) || 1);
+    const x1 = xOf(cursor);
+    const x2 = xOf(cursor + dur);
+    cursor += dur;
+    const isFlow = step.pump === 'flow';
+    const val = isFlow ? Number(step.flow) || 0 : Number(step.pressure) || 0;
+    const y = yOf(val);
+    const col = isFlow ? flowCol : pressCol;
+    lastCol = col;
+    const segW = x2 - x1;
+
+    bandsSvg += `<rect x="${x1.toFixed(1)}" y="${padT}" width="${Math.max(0, segW).toFixed(1)}" height="${plotH}" fill="${idx % 2 === 0 ? bandA : bandB}" />`;
+
+    if (idx > 0) {
+      dividersSvg += `<line x1="${x1.toFixed(1)}" y1="${padT}" x2="${x1.toFixed(1)}" y2="${padT + plotH}" stroke="${editMode ? accentCol : gridCol}" stroke-width="${editMode ? 1.2 : 1}" stroke-dasharray="3 3" opacity="${editMode ? 0.6 : 1}" vector-effect="non-scaling-stroke" />`;
+      if (editMode) {
+        handlesSvg += `<g class="plan-drag-divider" data-drag-divider="${idx - 1}" style="cursor:ew-resize;">
+          <rect x="${(x1 - 9).toFixed(1)}" y="${(padT + plotH / 2 - 12).toFixed(1)}" width="18" height="24" rx="5" fill="${theme === 'naked' ? '#242019' : '#faf6ef'}" stroke="${accentCol}" stroke-width="1.3" />
+          <text x="${x1.toFixed(1)}" y="${(padT + plotH / 2 + 3.5).toFixed(1)}" text-anchor="middle" fill="${accentCol}" font-size="9.5" font-weight="700">↔</text>
+        </g>`;
+      }
+    }
+
+    const rawName = localizeStep
+      ? localizeStep(step.name)
+      : String(step.name?.[lang] || step.name?.zh || step.name?.en || `Step ${idx + 1}`);
+    const num = String(idx + 1).padStart(2, '0');
+    const fullText = `${num} ${rawName}`.trim();
+    const fullW = estTextW(fullText);
+    const numW = 15;
+    let labelText = '';
+    let labelW = 0;
+    let labelX = x1 + 4;
+    let isCompactNum = false;
+
+    if (segW >= fullW + 8) {
+      labelText = fullText;
+      labelW = fullW;
+      labelX = x1 + 4;
+    } else if (segW >= numW) {
+      labelText = num;
+      labelW = numW;
+      labelX = x1 + Math.max(1, (segW - numW) / 2);
+      isCompactNum = true;
+    } else {
+      labelText = num;
+      labelW = numW;
+      labelX = x1 + 1;
+      isCompactNum = true;
+    }
+
+    if (labelText && labelX >= lastLabelRight + 3 && labelX + labelW <= W - padR + 4) {
+      const safeLabel = labelText.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      const leftPct = ((labelX / W) * 100).toFixed(2);
+      stageLabelsHtml += `<span class="plan-stage-lbl${isCompactNum ? ' is-num-only tabular' : ''}" style="left:${leftPct}%;">${safeLabel}</span>`;
+      lastLabelRight = labelX + labelW;
+    }
+
+    const rampX = x1 + Math.min(segW * 0.22, 16);
+    segsSvg += `<path d="M ${prevX.toFixed(1)} ${prevY.toFixed(1)} L ${rampX.toFixed(1)} ${y.toFixed(1)} L ${x2.toFixed(1)} ${y.toFixed(1)}" fill="none" stroke="${col}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />`;
+    areaPath += ` L ${rampX.toFixed(1)} ${y.toFixed(1)} L ${x2.toFixed(1)} ${y.toFixed(1)}`;
+    if (editMode && segW >= 18) {
+      const midX = (rampX + x2) / 2;
+      handlesSvg += `<g class="plan-drag-handle" data-drag-step="${idx}" style="cursor:ns-resize;">
+        <circle cx="${midX.toFixed(1)}" cy="${y.toFixed(1)}" r="13" fill="transparent" />
+        <circle cx="${midX.toFixed(1)}" cy="${y.toFixed(1)}" r="6.5" fill="${theme === 'naked' ? '#161412' : '#f5f1ea'}" stroke="${accentCol}" stroke-width="2.2" />
+        <circle cx="${midX.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="${accentCol}" />
+      </g>`;
+    }
+    prevX = x2;
+    prevY = y;
+  });
+
+  areaPath += ` L ${(W - padR).toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+  const areaFill = `<defs><linearGradient id="planAreaGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${accentCol}" stop-opacity="${theme === 'naked' ? '0.13' : '0.10'}"/><stop offset="100%" stop-color="${accentCol}" stop-opacity="0"/></linearGradient></defs><path d="${areaPath}" fill="url(#planAreaGrad)" />`;
+
+  // Planned yield curve hint + endpoint dot
+  const yieldStartX = xOf(Math.min(totalDur * 0.22, Number(profile?.preinfusionEnd) || 5));
+  const yieldEndX = W - padR;
+  const yieldEndY = padT + plotH - (Math.min(maxG, Number(targetYield) || 36) / maxG) * plotH;
+  const yieldCurve = `<path d="M ${yieldStartX.toFixed(1)} ${(padT + plotH).toFixed(1)} Q ${((yieldStartX + yieldEndX) / 2).toFixed(1)} ${(padT + plotH - (padT + plotH - yieldEndY) * 0.35).toFixed(1)} ${yieldEndX.toFixed(1)} ${yieldEndY.toFixed(1)}" fill="none" stroke="${weightCol}" stroke-width="1.6" stroke-dasharray="4 3" vector-effect="non-scaling-stroke" />`;
+
+  // Endpoint dots + dynamic end cursor line
+  const endCursor = `<line x1="${prevX.toFixed(1)}" y1="${padT}" x2="${prevX.toFixed(1)}" y2="${padT + plotH}" stroke="${accentCol}" stroke-width="1" stroke-dasharray="3 3" opacity="0.45" vector-effect="non-scaling-stroke" />
+    <circle cx="${prevX.toFixed(1)}" cy="${prevY.toFixed(1)}" r="6.5" fill="${lastCol}" opacity="0.2" />
+    <circle cx="${prevX.toFixed(1)}" cy="${prevY.toFixed(1)}" r="3.4" fill="${lastCol}" />
+    <circle cx="${yieldEndX.toFixed(1)}" cy="${yieldEndY.toFixed(1)}" r="2.8" fill="${accentCol}" />`;
+
+  let xTicksHtml = '';
+  const tickCount = 5;
+  for (let i = 0; i <= tickCount; i++) {
+    const tVal = Math.round((totalDur / tickCount) * i);
+    const leftPct = ((xOf(tVal) / W) * 100).toFixed(2);
+    xTicksHtml += `<span class="plan-axis-x tabular" style="left:${leftPct}%;">${tVal}s</span>`;
+  }
+
+  return `<svg id="plan-curve-svg" viewBox="0 0 ${W} ${H}" data-total-dur="${totalDur}" data-max-y="${maxY}" class="plan-curve-svg ${editMode ? 'is-editing' : ''}" preserveAspectRatio="none">${bandsSvg}${gridSvg}${dividersSvg}${areaFill}${yieldCurve}${segsSvg}${endCursor}${handlesSvg}</svg><div class="plan-curve-labels" aria-hidden="true">${stageLabelsHtml}${yLabelsHtml}${xTicksHtml}</div>`;
+}
+
+export function renderColoredThumbSVG(profile, theme) {
+  const steps = Array.isArray(profile?.steps) && profile.steps.length ? profile.steps : [];
+  const w = 64;
+  const h = 29;
+  const duration = Math.max(1, steps.reduce((total, step) => total + Math.max(0.1, Number(step.duration) || 1), 0));
+  const flowCol = theme === 'naked' ? '#4ca8f5' : '#4b759a';
+  const pressCol = theme === 'naked' ? '#38d399' : '#3d8b68';
+  let elapsed = 0;
+  let prevX = 0;
+  let prevY = h;
+  let segs = '';
+  for (const step of steps) {
+    const seconds = Math.max(0.1, Number(step.duration) || 1);
+    const isFlow = step.pump === 'flow';
+    const ratio = isFlow ? (Number(step.flow) || 0) / 8 : (Number(step.pressure) || 0) / 12;
+    const top = h * (1 - Math.min(1, Math.max(0, ratio)));
+    const startX = (w * (elapsed + seconds * 0.2)) / duration;
+    elapsed += seconds;
+    const endX = (w * elapsed) / duration;
+    segs += `<path d="M${prevX.toFixed(1)} ${prevY.toFixed(1)} L${startX.toFixed(1)} ${top.toFixed(1)} H${endX.toFixed(1)}" fill="none" stroke="${isFlow ? flowCol : pressCol}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />`;
+    prevX = endX;
+    prevY = top;
+  }
+  return `<svg viewBox="0 0 68 36" width="68" height="36"><g transform="translate(2 3)">${segs}</g></svg>`;
+}
