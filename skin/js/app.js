@@ -40,6 +40,8 @@ import {
   decentOAuthLogin,
   decentCheckAccount,
   isDecentTokenExpired,
+  refreshDecentSession,
+  CLOUD_STORAGE_KEY,
   OAuthError,
   decentLogout,
   buildShotRecordPayload,
@@ -48,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -277,9 +279,23 @@ function stoppedDock(state) {
   </div>`;
 }
 function clearDecentSession() {
-  ui.decentCloud = { token: '', expiresAt: null, email: '', name: '', autoUpload: false, uploadedIds: ui.decentCloud.uploadedIds || {} };
+  clearTimeout(decentRenewTimer);
+  ui.decentCloud = { token: '', refreshToken: '', expiresAt: null, email: '', name: '', autoUpload: false, uploadedIds: ui.decentCloud.uploadedIds || {} };
   ui.decentCloudError = '';
-  saveDecentCloudPrefs(ui.decentCloud);
+  if (!saveDecentCloudPrefs(ui.decentCloud)) {
+    try { localStorage.removeItem(CLOUD_STORAGE_KEY); } catch {}
+  }
+}
+
+// If removal also failed, ignore the stale grant until an explicit sign-in.
+let failedDecentSession;
+function persistDecentGrant() {
+  if (saveDecentCloudPrefs(ui.decentCloud)) return true;
+  clearDecentSession();
+  failedDecentSession = ui.decentCloud;
+  ui.decentCloudError = tr('无法保存 Decent 授权，请检查浏览器存储空间和权限后重新登录', 'Could not save Decent authorization. Check browser storage space and permissions, then sign in again.');
+  showToast(ui.decentCloudError);
+  return false;
 }
 
 function requireDecentLogin() {
@@ -288,32 +304,121 @@ function requireDecentLogin() {
   showToast(ui.decentCloudError);
 }
 
-function expireDecentSession() {
+const decentRenewals = new WeakMap();
+const decentLeadMs = 5 * 60_000;
+let decentRenewTimer;
+
+function scheduleDecentRenewal(session, delay) {
+  if (session !== ui.decentCloud) return;
+  clearTimeout(decentRenewTimer);
+  if (!session.token || (delay == null && !session.expiresAt)) return;
+  const lead = session.refreshToken ? decentLeadMs : 0;
+  const wait = delay ?? Math.max(1000, session.expiresAt - Date.now() - lead, (session.expiresAt - Date.now()) / 2);
+  decentRenewTimer = setTimeout(resumeDecentSession, Math.min(wait, 2147483647));
+}
+
+// A different tab may have rotated credentials or signed out during a request.
+function currentDecentSession(session) {
+  if (session !== ui.decentCloud || session === failedDecentSession) return false;
+  const stored = loadDecentCloudPrefs();
+  if (stored.token === session.token && stored.refreshToken === session.refreshToken) return true;
+  ui.decentCloud = stored;
+  ui.decentCloudError = '';
+  if (stored.expired) requireDecentLogin();
+  else {
+    scheduleDecentRenewal(stored);
+    render();
+  }
+  return false;
+}
+
+async function ensureDecentToken(session, force = false) {
+  if (!currentDecentSession(session) || !session.token) throw new Error('Signed out');
+  const state = decentRenewals.get(session) || { delay: 0, retryAt: 0 };
+  if (state.pending) return state.pending;
+  if (!session.refreshToken) {
+    if (force || isDecentTokenExpired(session)) {
+      requireDecentLogin();
+      throw new Error('Authorization expired');
+    }
+    scheduleDecentRenewal(session);
+    return;
+  }
+  if (!force && !state.retryAt && (!session.expiresAt || session.expiresAt > Date.now() + decentLeadMs)) {
+    scheduleDecentRenewal(session);
+    return;
+  }
+  if (Date.now() < state.retryAt) {
+    if (!force && !isDecentTokenExpired(session)) return;
+    throw new Error('Retry later');
+  }
+
+  async function rotate() {
+    if (!currentDecentSession(session)) throw new Error('Session changed');
+    try {
+      const rotated = await refreshDecentSession(session.refreshToken);
+      if (!currentDecentSession(session)) throw new Error('Session changed');
+      Object.assign(session, rotated);
+      if (!persistDecentGrant()) throw new Error('Authorization storage failed');
+      state.delay = state.retryAt = 0;
+      scheduleDecentRenewal(session);
+    } catch (err) {
+      if (!currentDecentSession(session)) throw err;
+      if (err?.permanent ?? (err?.code === 'invalid_grant')) {
+        requireDecentLogin();
+      } else {
+        state.delay = Math.min(300_000, state.delay * 2 || 5000);
+        state.retryAt = Date.now() + state.delay;
+        scheduleDecentRenewal(session, state.delay);
+        if (!force && !isDecentTokenExpired(session)) return;
+      }
+      throw err;
+    }
+  }
+  decentRenewals.set(session, state);
+  const locks = globalThis.navigator?.locks;
+  state.pending = (locks ? locks.request(CLOUD_STORAGE_KEY, rotate) : rotate())
+    .finally(() => { state.pending = null; });
+  return state.pending;
+}
+
+function resumeDecentSession() {
   const session = ui.decentCloud;
-  if (!session.token || !isDecentTokenExpired(session)) return false;
-  requireDecentLogin();
-  return true;
+  if (session.token) void ensureDecentToken(session).catch(() => {});
+}
+
+async function withDecentToken(session, request) {
+  await ensureDecentToken(session);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!currentDecentSession(session)) throw new Error('Session changed');
+    const token = session.token;
+    try {
+      return await request(token);
+    } catch (err) {
+      if (err?.status !== 401 || !currentDecentSession(session)) throw err;
+      if (attempt) {
+        if (token === session.token) requireDecentLogin();
+        throw err;
+      }
+      if (token === session.token) await ensureDecentToken(session, true);
+    }
+  }
 }
 
 async function checkSavedDecentAccount() {
   const session = ui.decentCloud;
   if (session.expired) return requireDecentLogin();
-  if (!session.token || expireDecentSession()) return;
-  try {
-    await decentCheckAccount(session.token);
-  } catch (err) {
-    if (session === ui.decentCloud && err?.status === 401) requireDecentLogin();
-  }
+  if (session.token) await withDecentToken(session, decentCheckAccount).catch(() => {});
 }
 
 function omitWorkspaceCredentials(key, value) {
   if (/^(?:decentCloud|(?:access|refresh|id)?_?token|password|authorization)$/i.test(key)) return undefined;
-  if (ui.decentCloud.token && value === ui.decentCloud.token) return undefined;
+  if (value && (value === ui.decentCloud.token || value === ui.decentCloud.refreshToken)) return undefined;
   return value;
 }
 
 async function triggerDecentShotUpload(shot, silent = false) {
-  if (!shot || !ui.decentCloud.token || ui.decentCloudBusy || expireDecentSession()) return;
+  if (!shot || !ui.decentCloud.token || ui.decentCloudBusy) return;
   const session = ui.decentCloud;
   ui.decentCloudBusy = true;
   render();
@@ -333,9 +438,9 @@ async function triggerDecentShotUpload(shot, silent = false) {
       rawDecaidShot,
     });
     const alreadyUploaded = Boolean(ui.decentCloud.uploadedIds?.[shot.id]);
-    if (session !== ui.decentCloud || expireDecentSession()) return;
-    const res = await uploadShotToDecent(session.token, payload, { replace: alreadyUploaded });
     if (session !== ui.decentCloud) return;
+    const res = await withDecentToken(session, token => uploadShotToDecent(token, payload, { replace: alreadyUploaded }));
+    if (!currentDecentSession(session)) return;
     ui.decentCloud.uploadedIds = { ...(ui.decentCloud.uploadedIds || {}), [shot.id]: Date.now() };
     saveDecentCloudPrefs(ui.decentCloud);
     if (alreadyUploaded) {
@@ -347,11 +452,7 @@ async function triggerDecentShotUpload(shot, silent = false) {
     }
   } catch (err) {
     if (session !== ui.decentCloud) return;
-    if (err?.status === 401) {
-      requireDecentLogin();
-    } else if (!silent) {
-      showToast(tr(`☁ 上传失败：${err.message || err}`, `☁ Upload failed: ${err.message || err}`));
-    }
+    if (!silent) showToast(tr('☁ 上传失败，请稍后重试', '☁ Upload failed. Please try again later.'));
   } finally {
     ui.decentCloudBusy = false;
     render();
@@ -402,9 +503,9 @@ function renderUpdateBanner(state) {
   </div>`;
 }
 
-function safetyBar(s) {
+function getSafetyBarData(s) {
   const active = isActiveRunState(s.machineState);
-  const show = active || s.starting || s.stopStatus;
+  const show = Boolean(active || s.starting || s.stopStatus);
   let status = '';
   if (s.stopStatus === 'failed')
     status = tr(
@@ -424,7 +525,7 @@ function safetyBar(s) {
     status = tr('未读到 GHC 状态，请重新同步', 'GHC status unavailable. Please resync.');
   else if (s.mode === 'live' && s.ghcRequired === true)
     status = tr('GHC 机身控制已启用，请用机身按键启动', 'GHC enabled. Use machine controls to start.');
-  if (!show && !status) return '';
+  if (!show && !status) return null;
   const retry =
     s.mode === 'live' && s.connected && !s.saving && !show && (!s.workflowReady || s.ghcRequired === null);
   const hasLocalStop =
@@ -432,10 +533,23 @@ function safetyBar(s) {
     (ui.page === 'steam' &&
       ((ui.steamTab === 'steam' && s.machineState === 'steam') ||
         (ui.steamTab === 'water' && s.machineState === 'hotwater')));
-  if (hasLocalStop && !status) return '';
-  return `<div class="guard-bar" role="status">${status || esc(s.machineState.toUpperCase())}
- ${retry ? '<button class="pill-btn" data-action="sync">' + tr('重新同步', 'Resync') + '</button>' : ''}
- ${show ? '<button class="guard-stop" data-action="stop">' + t(ui.lang, 'stop') + '</button>' : ''}</div>`;
+  if (hasLocalStop && !status) return null;
+  return { show, status, retry, text: status || esc(s.machineState.toUpperCase()) };
+}
+
+function shouldDockSafetyInQuickPanel(s) {
+  if (!ui.quickPanelOpen || !canOpenQuickPanel(s)) return false;
+  const info = getSafetyBarData(s);
+  return Boolean(info && !info.show);
+}
+
+function safetyBar(s) {
+  const info = getSafetyBarData(s);
+  if (!info) return '';
+  if (!info.show && shouldDockSafetyInQuickPanel(s)) return '';
+  return `<div class="guard-bar" role="status">${info.text}
+ ${info.retry ? '<button class="pill-btn" data-action="sync">' + tr('重新同步', 'Resync') + '</button>' : ''}
+ ${info.show ? '<button class="guard-stop" data-action="stop">' + t(ui.lang, 'stop') + '</button>' : ''}</div>`;
 }
 
 function savePrefs() {
@@ -758,8 +872,8 @@ function iconGear(size = 15) {
   return `<svg class="btn-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`;
 }
 
-function iconSliders(size = 15) {
-  return `<svg class="btn-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2.2" fill="var(--bg)"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2.2" fill="var(--bg)"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2.2" fill="var(--bg)"/></svg>`;
+function iconSliders(size = 15, knobFill = 'var(--bg)') {
+  return `<svg class="btn-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2.2" fill="${knobFill}"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2.2" fill="${knobFill}"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2.2" fill="${knobFill}"/></svg>`;
 }
 
 function canOpenQuickPanel(state = bridge.state) {
@@ -940,7 +1054,7 @@ function renderTopBar(state) {
       <button class="icon-btn" data-action="toggle-lang">${ui.lang === 'zh' ? '繁體' : ui.lang === 'zh-TW' ? 'EN' : '简体'}</button>
       ${
         ui.page === 'ready'
-          ? `<button class="icon-btn quick-trigger-btn ${ui.quickPanelOpen ? 'active' : ''}" data-action="toggle-quick-panel" ${canOpenQuickPanel(state) ? '' : 'disabled'} title="${tr('快捷控制中心', 'Quick Control')}" aria-label="${tr('快捷控制中心', 'Quick Control')}" aria-expanded="${ui.quickPanelOpen ? 'true' : 'false'}">${iconSliders(15)}<span class="quick-trigger-label">${tr('快捷', 'Quick')}</span></button>`
+          ? `<button class="icon-btn quick-trigger-btn ${ui.quickPanelOpen ? 'active' : ''}" data-action="toggle-quick-panel" ${canOpenQuickPanel(state) ? '' : 'disabled'} title="${tr('快捷控制中心', 'Quick Control')}" aria-label="${tr('快捷控制中心', 'Quick Control')}" aria-expanded="${ui.quickPanelOpen ? 'true' : 'false'}">${iconSliders(20, 'var(--accent)')}<span class="quick-trigger-label quick-trigger-label-full">${tr('快捷控制', 'Quick Control')}</span><span class="quick-trigger-label quick-trigger-label-short">${tr('快捷', 'Quick')}</span></button>`
           : ''
       }
       <button class="icon-btn square ${ui.page === 'settings' ? 'active' : ''}" data-action="go" data-page="settings" title="${t(ui.lang, 'settings')}" aria-label="${t(ui.lang, 'settings')}">${iconGear(17)}</button>
@@ -3151,7 +3265,7 @@ function renderSettingsPage(state) {
                 <button class="toggle ${ui.decentCloud.autoUpload ? 'on' : ''}" data-action="decent-cloud-toggle-auto"></button>
               </div>`
             : `<div class="setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
-                <div class="setting-row-desc">${tr('在 Decent 官网页面安全登录后，即可一键上传萃取曲线至 decentespresso.com。密码只在 decentespresso.com 输入，CremaFlow 不接触密码，本机仅保存访问 Token。', 'Sign in on Decent\'s own website to upload shots to decentespresso.com. Your password is only ever typed on decentespresso.com; CremaFlow never sees it and stores only an access token.')}</div>
+                <div class="setting-row-desc">${tr('在 Decent 官网页面安全登录后，即可一键上传萃取曲线至 decentespresso.com。密码只在 decentespresso.com 输入，CremaFlow 不接触密码，本机保存访问令牌和刷新令牌。', 'Sign in on Decent\'s own website to upload shots to decentespresso.com. Your password is only ever typed on decentespresso.com; CremaFlow never sees it. Access and refresh tokens are stored on this device.')}</div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                   <button class="pill-btn sm active" data-action="decent-cloud-login" ${ui.decentCloudBusy ? 'disabled' : ''}>${ui.decentCloudBusy ? tr('等待 Decent 登录…', 'Waiting for Decent sign-in…') : tr('使用 Decent 账号登录', 'Sign in with Decent')}</button>
                 </div>
@@ -3515,6 +3629,8 @@ function renderQuickControlPanel(state) {
       </div>`;
   }
 
+  const dockedSafety = shouldDockSafetyInQuickPanel(state) ? getSafetyBarData(state) : null;
+
   return `
   <aside id="quick-control-panel" class="quick-panel" role="dialog" aria-label="${tr('快捷控制中心', 'Quick Control')}">
     <div class="qp-head">
@@ -3529,6 +3645,14 @@ function renderQuickControlPanel(state) {
       </div>
       <button type="button" class="qp-close-btn" data-action="close-quick-panel" aria-label="${tr('关闭', 'Close')}">×</button>
     </div>
+    ${
+      dockedSafety
+        ? `<div class="qp-safety-row" role="status">
+            <span class="qp-safety-text">${dockedSafety.text}</span>
+            ${dockedSafety.retry ? `<button type="button" class="pill-btn qp-safety-sync" data-action="sync">${tr('重新同步', 'Resync')}</button>` : ''}
+          </div>`
+        : ''
+    }
     <div class="qp-body">${body}</div>
     <div class="qp-foot">
       <span class="qp-foot-hint">${isOfflineDemo ? tr('离线预览中，所有本地偏好与完整设置实时同步；真机与云端仅作演示', 'Offline preview: preferences sync with Settings; hardware & cloud are simulated') : tr('点空白处或按 Esc 关闭', 'Tap outside or press Esc to close')}</span>
@@ -3538,7 +3662,6 @@ function renderQuickControlPanel(state) {
 }
 
 function render() {
-  if (expireDecentSession()) return;
   if (pantry) syncBean();
   applyTheme();
   const state = bridge.state;
@@ -3876,7 +3999,13 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'sync') {
-    if (bridge.idle && !bridge.busy) {
+    const canSyncSleeping =
+      bridge.mode === 'live' &&
+      bridge.state.machineState === 'sleeping' &&
+      bridge.state.connected &&
+      !bridge.state.stale &&
+      Date.now() - bridge.lastMachine < 3000;
+    if ((bridge.idle || canSyncSleeping) && !bridge.busy) {
       await bridge.syncMachine();
       render();
     } else {
@@ -5008,7 +5137,8 @@ document.addEventListener('click', async (ev) => {
     try {
       const auth = await decentOAuthLogin();
       ui.decentCloud = { ...ui.decentCloud, ...auth };
-      saveDecentCloudPrefs(ui.decentCloud);
+      if (!persistDecentGrant()) return;
+      resumeDecentSession();
       showToast(tr('已连接 Decent 云端账号', 'Connected to Decent Cloud'));
     } catch (err) {
       const key = err instanceof OAuthError ? err.code : '';
@@ -5033,6 +5163,7 @@ document.addEventListener('click', async (ev) => {
     showToast(tr('已退出 Decent 云端账号', 'Signed out of Decent Cloud'));
     render();
   } else if (action === 'decent-cloud-toggle-auto') {
+    if (!currentDecentSession(ui.decentCloud)) return;
     ui.decentCloud.autoUpload = !ui.decentCloud.autoUpload;
     saveDecentCloudPrefs(ui.decentCloud);
     render();
@@ -5331,6 +5462,14 @@ bridge.init(false).then(async () => {
   }
   initDefaultFavoriteSlots();
   render();
+  window.addEventListener('pageshow', resumeDecentSession);
+  window.addEventListener('online', resumeDecentSession);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) resumeDecentSession();
+  });
+  window.addEventListener('storage', event => {
+    if (event.key === CLOUD_STORAGE_KEY || event.key === null) currentDecentSession(ui.decentCloud);
+  });
   void checkSavedDecentAccount();
   setTimeout(async () => {
     try {

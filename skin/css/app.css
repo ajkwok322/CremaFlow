@@ -4815,9 +4815,14 @@ html[data-theme="crema"] .visual-card-v13 {
 
 /* 1. Compact Dual-Row Header with Live HW in Row 1 Center */
 .topbar {
-  height: 42px;
+  height: 54px;
   padding: 0 14px;
   gap: 8px;
+}
+
+.topbar-left {
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .topbar-hw-primary {
@@ -4838,6 +4843,12 @@ html[data-theme="crema"] .visual-card-v13 {
 
 .topbar-profile-btn {
   max-width: 200px;
+}
+
+@media (max-width: 1320px) {
+  .topbar-profile-btn {
+    max-width: 164px;
+  }
 }
 
 .subbar-v13 {
@@ -5245,7 +5256,7 @@ html[data-theme="crema"] .visual-card-v13 {
 /* 6. Responsive 1024x600 Fit (Zero Clipping, Zero Overlap, >=44px CTA) */
 @media (max-height: 660px) {
   .topbar {
-    height: 38px;
+    height: 50px;
     padding: 0 10px;
   }
   .subbar-v13 {
@@ -5320,17 +5331,54 @@ html[data-theme="crema"] .visual-card-v13 {
    No full-screen backdrop, no edge-swipe interception, left/right margins open
    ========================================================================== */
 
-.quick-trigger-btn {
+.topbar .icon-btn.quick-trigger-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 9px;
+  justify-content: center;
+  gap: 8px;
+  width: auto;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1.5px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: var(--accent-shadow);
+  flex-shrink: 0;
 }
 
-.quick-trigger-btn.active {
+.topbar .icon-btn.quick-trigger-btn .btn-ico {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.topbar .icon-btn.quick-trigger-btn:hover:not(:disabled) {
+  background: var(--accent);
   border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
+  filter: brightness(1.06);
+}
+
+.topbar .icon-btn.quick-trigger-btn.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent), var(--accent-shadow);
+}
+
+.quick-trigger-label {
+  display: inline;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.quick-trigger-label-short {
+  display: none;
 }
 
 .topbar-hw-primary button.is-quick-trigger,
@@ -5369,11 +5417,11 @@ html[data-theme="crema"] .visual-card-v13 {
 
 .quick-panel {
   position: fixed;
-  top: 52px;
+  top: 62px;
   left: 50%;
   transform: translateX(-50%);
   width: min(940px, calc(100vw - 188px));
-  max-height: calc(100vh - 122px);
+  max-height: calc(100vh - 130px);
   display: flex;
   flex-direction: column;
   background: #f6f2ea;
@@ -5489,9 +5537,57 @@ html[data-theme="crema"] .visual-card-v13 {
   background: var(--bg-subtle);
 }
 
+.qp-safety-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px;
+  background: rgba(191, 82, 52, 0.1);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated));
+  border-bottom: 1px solid rgba(191, 82, 52, 0.24);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+[data-theme="naked"] .qp-safety-row {
+  background: rgba(226, 195, 138, 0.11);
+  border-bottom-color: rgba(226, 195, 138, 0.24);
+}
+
+.qp-safety-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.qp-safety-sync {
+  flex-shrink: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 13px;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-pill);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.qp-safety-sync:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
 .qp-body {
+  flex: 1 1 auto;
   padding: 14px 20px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   min-height: 0;
 }
 
@@ -5817,23 +5913,25 @@ html[data-theme="crema"] .visual-card-v13 {
   background: var(--accent-soft);
 }
 
-@media (max-width: 1120px) {
-  .quick-trigger-label {
-    display: none;
-  }
-  .quick-trigger-btn {
-    padding: 0 7px;
-  }
-}
-
 @media (max-height: 660px) {
   .quick-panel {
-    top: 44px;
+    top: 56px;
     width: min(840px, calc(100vw - 180px));
-    max-height: calc(100vh - 102px);
+    max-height: calc(100vh - 114px);
   }
   .qp-head {
     padding: 7px 16px;
+  }
+  .qp-safety-row {
+    padding: 6px 16px;
+    font-size: 12px;
+    gap: 8px;
+  }
+  .qp-safety-sync {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
   }
   .qp-title {
     font-size: 15.5px;
@@ -5919,7 +6017,7 @@ html[data-theme="crema"] .visual-card-v13 {
     flex: 1 1 auto;
   }
   .topbar-profile-btn {
-    max-width: 140px;
+    max-width: 116px;
     font-size: 13.5px;
     padding: 3px 6px;
     gap: 4px;
@@ -5944,10 +6042,24 @@ html[data-theme="crema"] .visual-card-v13 {
     padding: 0 7px;
     font-size: 11.5px;
   }
-  .topbar .icon-btn.square,
-  .topbar .quick-trigger-btn {
+  .topbar .icon-btn.square {
     width: 28px;
     padding: 0;
+  }
+  .topbar .icon-btn.quick-trigger-btn {
+    height: 44px;
+    min-height: 44px;
+    width: auto;
+    padding: 0 11px;
+    gap: 6px;
+    font-size: 13px;
+    border-radius: 11px;
+  }
+  .quick-trigger-label-full {
+    display: none;
+  }
+  .quick-trigger-label-short {
+    display: inline;
   }
 
   /* 2. Subbar: prevent machine name / hardware strip colliding with presets */
@@ -6085,6 +6197,17 @@ html[data-theme="crema"] .visual-card-v13 {
     gap: 10px;
     padding: 7px 14px;
   }
+  .qp-safety-row {
+    padding: 6px 14px;
+    font-size: 12px;
+    gap: 8px;
+  }
+  .qp-safety-sync {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
   .qp-title-wrap {
     gap: 6px;
     overflow: hidden;
@@ -6147,7 +6270,7 @@ html[data-theme="crema"] .visual-card-v13 {
 
 @media (max-height: 520px) {
   .topbar {
-    height: 36px;
+    height: 48px;
   }
   .subbar-v13 {
     min-height: 28px;
@@ -6215,7 +6338,7 @@ html[data-theme="crema"] .visual-card-v13 {
     min-height: 40px;
   }
   .quick-panel {
-    top: 40px;
-    max-height: calc(100vh - 88px);
+    top: 52px;
+    max-height: calc(100vh - 96px);
   }
 }

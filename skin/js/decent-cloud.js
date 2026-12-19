@@ -1,9 +1,9 @@
 // Decent Espresso Official Cloud API integration (https://decentespresso.com/support/api/)
 // Sign-in uses the OAuth2 Authorization Code flow with PKCE: the password is only ever
-// typed on decentespresso.com's own page. Only the returned access token is stored locally.
+// typed on decentespresso.com's own page. Access and rotating refresh tokens are stored locally.
 
 const CLOUD_BASE = 'https://decentespresso.com/support/api';
-const CLOUD_STORAGE_KEY = 'cremaflow.decentCloud.v1';
+export const CLOUD_STORAGE_KEY = 'cremaflow.decentCloud.v1';
 
 // OAuth2 client configuration for Decent Espresso. The skin is served from a different
 // address on every tablet, so a small fixed callback page is used as redirect_uri.
@@ -31,7 +31,8 @@ export function isDecentTokenExpired({ expiresAt }) {
 export function loadDecentCloudPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(CLOUD_STORAGE_KEY) || '{}');
-    const expired = isDecentTokenExpired(raw);
+    const refreshToken = typeof raw.refreshToken === 'string' ? raw.refreshToken.trim() : '';
+    const expired = !refreshToken && isDecentTokenExpired(raw);
     if (expired) {
       raw.token = raw.email = raw.name = '';
       raw.autoUpload = false;
@@ -40,6 +41,7 @@ export function loadDecentCloudPrefs() {
     }
     return {
       expired,
+      refreshToken,
       expiresAt: raw.expiresAt ?? null,
       token: typeof raw.token === 'string' ? raw.token.trim() : '',
       email: typeof raw.email === 'string' ? raw.email : '',
@@ -48,7 +50,7 @@ export function loadDecentCloudPrefs() {
       uploadedIds: raw.uploadedIds && typeof raw.uploadedIds === 'object' ? raw.uploadedIds : {},
     };
   } catch {
-    return { token: '', email: '', name: '', autoUpload: false, uploadedIds: {} };
+    return { token: '', refreshToken: '', email: '', name: '', autoUpload: false, uploadedIds: {} };
   }
 }
 
@@ -57,6 +59,7 @@ export function saveDecentCloudPrefs(prefs) {
     localStorage.setItem(
       CLOUD_STORAGE_KEY,
       JSON.stringify({
+        refreshToken: prefs.token ? prefs.refreshToken || '' : '',
         expiresAt: prefs.expiresAt ?? null,
         token: prefs.token || '',
         email: prefs.email || '',
@@ -65,7 +68,10 @@ export function saveDecentCloudPrefs(prefs) {
         uploadedIds: prefs.uploadedIds || {},
       }),
     );
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function base64url(bytes) {
@@ -120,6 +126,26 @@ async function exchangeSession(code, codeVerifier, { clientId, redirectUri, toke
     redirect_uri: redirectUri,
     client_id: clientId,
   });
+  return requestSession(tokenUrl, body, fetchImpl);
+}
+
+export async function refreshDecentSession(refreshToken, fetchImpl = fetch) {
+  if (typeof refreshToken !== 'string' || !refreshToken.trim()) {
+    throw Object.assign(new OAuthError('invalid_grant'), { permanent: true });
+  }
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: refreshToken.trim(),
+    client_id: OAUTH.clientId,
+  });
+  const session = await requestSession(OAUTH.tokenUrl, body, fetchImpl);
+  if (!session.refreshToken || session.refreshToken === refreshToken.trim()) {
+    throw Object.assign(new OAuthError('MISSING_ROTATED_TOKEN'), { permanent: true });
+  }
+  return session;
+}
+
+async function requestSession(tokenUrl, body, fetchImpl) {
   const started = Date.now();
   const res = await fetchImpl(tokenUrl, {
     redirect: 'error',
@@ -129,17 +155,23 @@ async function exchangeSession(code, codeVerifier, { clientId, redirectUri, toke
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data?.error || !data?.access_token) {
-    throw new OAuthError(data?.error || `HTTP_${res.status}`, data?.error || `HTTP ${res.status}`);
+    // Never surface arbitrary provider text that could echo a submitted credential.
+    const permanentCodes = ['invalid_grant', 'invalid_token', 'invalid_refresh_token', 'access_denied'];
+    const known = [...permanentCodes, 'invalid_client', 'invalid_request', 'temporarily_unavailable', 'server_error'];
+    const code = known.includes(data?.error) ? data.error : res.ok ? 'INVALID_TOKEN' : `HTTP_${res.status}`;
+    const permanent = res.status < 500 && res.status !== 429 && permanentCodes.includes(code);
+    throw Object.assign(new OAuthError(code), { permanent, status: res.status });
   }
   if (typeof data.access_token !== 'string' || !data.access_token.trim()) throw new OAuthError('INVALID_TOKEN');
-  let expiresAt = null;
+  let expiresAt = started + 3600_000;
   if ('expires_in' in data) {
     const ttl = data.expires_in;
     if (!['number', 'string'].includes(typeof ttl) || !/^\d+$/.test(String(ttl))) throw new OAuthError('INVALID_EXPIRY');
     expiresAt = started + Number(ttl) * 1000;
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) throw new OAuthError('INVALID_EXPIRY');
   }
-  return { token: data.access_token.trim(), expiresAt };
+  const refreshToken = typeof data.refresh_token === 'string' ? data.refresh_token.trim() : '';
+  return { token: data.access_token.trim(), refreshToken, expiresAt };
 }
 
 // Waits for the callback page (redirect_uri) to hand the one-time code back through

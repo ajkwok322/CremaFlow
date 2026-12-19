@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import {
-  OAUTH, loadDecentCloudPrefs, saveDecentCloudPrefs,
+  OAUTH, refreshDecentSession, loadDecentCloudPrefs, saveDecentCloudPrefs,
   OAuthError,
   createPkcePair,
   waitForOAuthCallback,
@@ -66,7 +66,7 @@ test('exchangeOAuthCode surfaces invalid_grant', async () => {
   );
 });
 
-test('decentOAuthLogin opens the authorize popup, accepts the matching callback and stores only the token', async () => {
+test('decentOAuthLogin opens the authorize popup, accepts the matching callback and returns session credentials', async () => {
   const seen = {};
   let popup;
   globalThis.window = {
@@ -79,7 +79,7 @@ test('decentOAuthLogin opens the authorize popup, accepts the matching callback 
   };
   const origin = 'https://decentespresso.com';
   const mockFetch = async (url, opts) => {
-    if (url === OAUTH.tokenUrl) return jsonResponse({ ok: true, access_token: 'tok_abc123' });
+    if (url === OAUTH.tokenUrl) return jsonResponse({ ok: true, access_token: 'tok_abc123', refresh_token: 'refresh_1' });
     if (url.endsWith('/account')) {
       assert.equal(opts.headers.Authorization, 'Bearer tok_abc123');
       return jsonResponse({ account_id: 'acc_1', email: 'barista@example.com', name: 'AJ' });
@@ -108,6 +108,7 @@ test('decentOAuthLogin opens the authorize popup, accepts the matching callback 
   assert.equal(seen.initial, 'about:blank');
   const result = await pending;
   assert.equal(result.token, 'tok_abc123');
+  assert.equal(result.refreshToken, 'refresh_1');
   assert.equal(result.email, 'barista@example.com');
   assert.equal(result.name, 'AJ');
   const auth = new URL(seen.url);
@@ -279,4 +280,44 @@ test('invalid_token surfaces as 401 even on HTTP success', async () => {
   const fetchImpl = async () => jsonResponse({ error: 'invalid_token' });
   await assert.rejects(decentCheckAccount('bad', fetchImpl), { status: 401 });
   await assert.rejects(uploadShotToDecent('bad', {}, { fetchImpl }), { status: 401 });
+});
+
+test('refresh sends form credentials only and persists rotated tokens across expiry', async (t) => {
+  let raw;
+  globalThis.localStorage = { setItem(k, value) { raw = value; }, getItem() { return raw; } };
+  t.after(() => delete globalThis.localStorage);
+  saveDecentCloudPrefs({ token: 'old', refreshToken: 'old+&', expiresAt: 1, autoUpload: true });
+  const prefs = loadDecentCloudPrefs();
+  assert.equal(prefs.expired, false);
+  assert.equal(prefs.autoUpload, true);
+  const start = Date.now();
+  const session = await refreshDecentSession(prefs.refreshToken, async (url, opts) => {
+    assert.equal(url, OAUTH.tokenUrl);
+    assert.equal(opts.method, 'POST');
+    assert.equal(opts.redirect, 'error');
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(opts.body)), {
+      grant_type: 'refresh_token', refresh_token: 'old+&', client_id: OAUTH.clientId,
+    });
+    return jsonResponse({ access_token: 'new', refresh_token: 'rotated' });
+  });
+  assert.ok(session.expiresAt >= start + 3600000 && session.expiresAt <= Date.now() + 3600000);
+  assert.equal(session.token, 'new');
+  saveDecentCloudPrefs({ ...prefs, ...session });
+  assert.equal(loadDecentCloudPrefs().refreshToken, 'rotated');
+  assert.ok(!raw.includes('old'));
+});
+
+test('refresh distinguishes revoked or unrotated credentials from transient errors', async () => {
+  for (const [body, status, permanent] of [
+    [{ error: 'invalid_grant' }, 400, true],
+    [{ access_token: 'new' }, 200, true],
+    [{ access_token: 'new', refresh_token: 'secret' }, 200, true],
+    [{ error: 'invalid_grant' }, 503, false],
+    [{ error: 'secret' }, 429, false],
+  ]) {
+    await assert.rejects(refreshDecentSession('secret', async () => jsonResponse(body, status)),
+      (error) => error.permanent === permanent && !error.message.includes('secret'));
+  }
+  await assert.rejects(refreshDecentSession('secret', async () => { throw new TypeError('offline'); }),
+    (error) => !error.permanent);
 });
