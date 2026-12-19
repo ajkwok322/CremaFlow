@@ -564,3 +564,28 @@ test('only the most recent concurrent sync may set the profile', async () => {
   await Promise.all([first, b.syncMachine()]);
   assert.equal(b.state.targetYield, 41);
 });
+
+test('5s and 7s flush changes need confirmation and readback before a separate start', async () => {
+  for (const seconds of [5, 7]) {
+    const b = setup();
+    let duration = 3;
+    const api = b.api;
+    b.api = async (method, path, body) => {
+      if (path !== '/machine/settings') return api(method, path, body);
+      if (method === 'POST') duration = body.flushTimeout;
+      return { flushTimeout: duration };
+    };
+    assert.equal(await b.startFlush(() => false, seconds), false);
+    assert.equal(duration, 3);
+    assert.equal(await b.startFlush((current, next) => current === 3 && next === seconds, seconds), true);
+    assert.equal(duration, seconds);
+    assert.ok(!b.calls.some(c => c[1] === '/machine/state/flush'));
+    assert.equal(await b.startFlush(null, seconds), true);
+    assert.equal(b.calls.filter(c => c[1] === '/machine/state/flush').length, 1);
+  }
+  for (const invalid of [0, 4, 60, NaN]) {
+    const b = setup();
+    assert.equal(await b.startFlush(() => true, invalid), false);
+    assert.equal(b.calls.length, 0);
+  }
+});

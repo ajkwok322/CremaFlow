@@ -1524,15 +1524,16 @@ export class DecaidBridge {
     }, 100);
   }
 
-  async startFlush(confirmFlush3s = null) {
+  async startFlush(confirmFlush = null, seconds = 3) {
+    if (![3, 5, 7].includes(seconds)) return false;
     if (this.probing || !this.idle || this.busy) return false;
     if (this.mode !== 'live') {
-      this.notify('冲煮头短冲洗 3 秒…', 'Group head flush 3s…');
+      this.notify(`冲煮头短冲洗 ${seconds} 秒…`, `Group head flush ${seconds}s…`);
       this.state.machineState = 'flush';
       this.emit();
       let ticks = 0;
       this.simTimer = setInterval(() => {
-        if (++ticks === 30) this.stopMachine(false);
+        if (++ticks >= seconds * 10) this.stopMachine(false);
       }, 100);
       return true;
     }
@@ -1558,8 +1559,8 @@ export class DecaidBridge {
       if (epoch !== this.epoch || run !== this.runId || !this.idle || s.stopStatus) throw Error('interrupted');
       const currentTimeout = settings?.flushTimeout;
       if (!Number.isFinite(currentTimeout)) throw Error('invalid settings');
-      if (currentTimeout !== 3) {
-        const ok = typeof confirmFlush3s === 'function' ? await confirmFlush3s(currentTimeout) : false;
+      if (currentTimeout !== seconds) {
+        const ok = typeof confirmFlush === 'function' ? await confirmFlush(currentTimeout, seconds) : false;
         if (!ok) return false;
         if (epoch !== this.epoch || run !== this.runId || !this.idle || s.stopStatus) throw Error('interrupted');
         const reInfo = await this.api('GET', '/machine/info', undefined, 2500);
@@ -1572,26 +1573,26 @@ export class DecaidBridge {
         s.ghcRequired = reInfo.GHC;
         await this.requireIdle(epoch);
         if (this.runId !== run || s.stopStatus) throw Error('interrupted');
-        await this.api('POST', '/machine/settings', { flushTimeout: 3 }, 4000);
+        await this.api('POST', '/machine/settings', { flushTimeout: seconds }, 4000);
         const verify = await this.api('GET', '/machine/settings', undefined, 3500);
-        if (epoch !== this.epoch || run !== this.runId || verify?.flushTimeout !== 3) throw Error('unconfirmed');
+        if (epoch !== this.epoch || run !== this.runId || verify?.flushTimeout !== seconds) throw Error('unconfirmed');
         if (s.ghcRequired === true) {
           this.notify(
-            '冲洗时间已改为 3 秒，请按冲煮头（GHC）冲洗键开始',
-            'Flush time set to 3s. Press the Flush button on the group head (GHC).',
+            `冲洗时间已改为 ${seconds} 秒，请按冲煮头（GHC）冲洗键开始`,
+            `Flush time set to ${seconds}s. Press the Flush button on the group head (GHC).`,
           );
         } else {
           this.notify(
-            '冲洗时间已改为 3 秒，请再次点击冲洗启动',
-            'Flush time set to 3s. Tap Flush again to start.',
+            `冲洗时间已改为 ${seconds} 秒，请再次点击冲洗启动`,
+            `Flush time set to ${seconds}s. Tap Flush again to start.`,
           );
         }
         return true;
       }
       if (s.ghcRequired === true) {
         this.notify(
-          '冲洗时间已为 3 秒，请按冲煮头（GHC）冲洗键开始',
-          'Flush time is 3s. Press the Flush button on the group head (GHC).',
+          `冲洗时间已为 ${seconds} 秒，请按冲煮头（GHC）冲洗键开始`,
+          `Flush time is ${seconds}s. Press the Flush button on the group head (GHC).`,
         );
         return true;
       }

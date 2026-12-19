@@ -14,6 +14,8 @@ CremaFlow 是为 Decent Espresso 的 Decaid 控制软件设计的横屏皮肤。
 - 长按休眠键 0.8 秒发送休眠指令，提前松开或滑出可取消。休眠后单击唤醒会启动预热。
 - 首页首次待机显示 0.0 g，萃取中显示当前出液，返回首页后保留本次会话上一杯的出液值。目标出液在配方栏调节。
 
+- 蒸汽和热水在底栏切换，进度在其上方。快捷调节 → 常用 → 机身冲洗时长可选 3、5、7 秒，默认 5 秒。设置的是机身冲洗时长，实际出水时间可能较短。与机身设置不同会先要求确认，确认后仅修改机身设置，需再次操作才能启动。
+
 ## 安装与更新
 
 1. 在 Decaid 的 **Skins → ⚙ → Install skin → GitHub Release** 中填写仓库名 `ajkwok322/CremaFlow`。Asset 留空，选择安装。
@@ -25,6 +27,7 @@ CremaFlow 是为 Decent Espresso 的 Decaid 控制软件设计的横屏皮肤。
 
 | Git 标签 | 皮肤版本 | 安装包 | 主要变化 |
 | --- | --- | --- | --- |
+| 1.4.3 本地测试 | 1.4.3 | cremaflow-1.4.3.zip | 统一蒸汽和热水底栏，可选冲洗时长 |
 | [v1.4.2](https://github.com/ajkwok322/CremaFlow/tree/v1.4.2) | 1.4.2 | cremaflow-1.4.2.zip | 修复历史刷新干扰配方同步，新增首页方案库、上杯出液、长按休眠和三语导航 |
 | [v1.4.1](https://github.com/ajkwok322/CremaFlow/tree/v1.4.1) | 1.4.1 | cremaflow-1.4.1.zip | 放大快捷控制入口、同步提示面板内显示、休眠时只读同步、Decent 自动续期 |
 | [v1.4.0](https://github.com/ajkwok322/CremaFlow/tree/v1.4.0) | 1.4.0 | cremaflow-1.4.0.zip | E2 快捷面板、配方锁持久化、演示方案与设备状态、外部启动时收起弹窗、当前杯记录匹配、OAuth2 |

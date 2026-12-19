@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.4.3';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -93,6 +93,7 @@ const ui = {
   waterUnit: ['mm', 'ml', 'pct'].includes(saved.waterUnit) ? saved.waterUnit : 'mm',
   waterFullMm: Number.isFinite(saved.waterFullMm) && saved.waterFullMm > 0 ? saved.waterFullMm : 0,
   waterFullMl: Number.isFinite(saved.waterFullMl) && saved.waterFullMl >= 200 ? saved.waterFullMl : 1800,
+  flushSeconds: [3, 5, 7].includes(saved.flushSeconds) ? saved.flushSeconds : 5,
   chimeEnabled: saved.chimeEnabled ?? true,
   chimeTone: CHIME_TONES.some((x) => x.id === saved.chimeTone) ? saved.chimeTone : 'bell',
   beanAutoDeduct: saved.beanAutoDeduct ?? true,
@@ -562,6 +563,7 @@ function savePrefs() {
     waterUnit: ui.waterUnit,
     waterFullMm: ui.waterFullMm,
     waterFullMl: ui.waterFullMl,
+    flushSeconds: ui.flushSeconds,
     chimeEnabled: ui.chimeEnabled,
     chimeTone: ui.chimeTone,
     beanAutoDeduct: ui.beanAutoDeduct,
@@ -604,13 +606,13 @@ function closeConfirmModal(result = false) {
   return true;
 }
 
-function confirmFlush3s(currentTimeout) {
+function confirmFlushTime(currentTimeout, seconds) {
   return new Promise((resolve) => {
     if (isConfirmBlocked(bridge.state)) {
       resolve(false);
       return;
     }
-    ui.confirmModal = { currentTimeout, resolve };
+    ui.confirmModal = { currentTimeout, seconds, resolve };
     render();
   });
 }
@@ -2361,6 +2363,11 @@ function refreshProcess(state) {
       ratioEl.textContent = `${unknown ? '—' : progress + '%'} · ${tr('蒸汽', 'Steam')} ${frame.steamTemp}°C · ${frame.steamFlow.toFixed(1)} mL/s`;
     }
   }
+  if (isWater) {
+    const meta = document.getElementById('process-meta');
+    const sw = reading(frame, frame.scaleWeight, true);
+    if (meta) meta.textContent = `${frame.hotWaterTemp}°C · ${tr('秤', 'Scale')} ${sw === '—' ? '—' : sw + 'g'}`;
+  }
   const progText = document.getElementById('steam-prog-text');
   if (progText) progText.textContent = `${valStr}${unit} / ${target}${unit}`;
   const progFill = document.getElementById('steam-prog-fill');
@@ -2381,6 +2388,9 @@ function renderSteamPage(state) {
   const isGhc = state.mode === 'live' && state.ghcRequired === true;
   const sw = reading(frame, frame.scaleWeight, true);
 
+  const preset = isWater
+    ? WATER_PRESETS.find(p => state.hotWaterTemp === p.temp && state.hotWaterVolume === p.volume)
+    : STEAM_PRESETS.find(p => state.steamTemp === p.temp && Math.abs(state.steamFlow - p.flow) < 0.05 && state.steamDuration === p.duration);
   return `
   <main class="main-stage main-stage-v13">
     <div class="stage-body-v13">
@@ -2410,13 +2420,10 @@ function renderSteamPage(state) {
       <section class="content-col steam-col-v13">
         <div class="steam-head-v13">
           <div>
-            <h1 class="steam-title-v13">${isWater ? tr('热水模式 · 场景预设', 'Hot Water · Presets') : tr('蒸汽打奶 · 场景预设', 'Milk Steaming · Presets')}</h1>
+            <h1 class="steam-title-v13">${isWater ? tr('热水', 'Hot Water') : tr('蒸汽打奶', 'Milk Steaming')}</h1>
             <div class="steam-sub-v13">${isWater ? t(ui.lang, 'hotWaterSub') : t(ui.lang, 'milkSub')}</div>
           </div>
-          <div class="segmented">
-            <button class="${!isWater ? 'active' : ''}" data-action="steam-tab" data-tab="steam" ${isHotWater ? 'disabled' : ''}>${t(ui.lang, 'steamTab')}</button>
-            <button class="${isWater ? 'active' : ''}" data-action="steam-tab" data-tab="water" ${isSteaming ? 'disabled' : ''}>${t(ui.lang, 'hotWaterTab')}</button>
-          </div>
+          <span class="process-preset">${preset ? tr(preset.zh, preset.en) : tr('自定义','Custom')}</span>
         </div>
 
         <div class="preset-cards-grid">
@@ -2501,15 +2508,8 @@ function renderSteamPage(state) {
       </section>
     </div>
 
-    <footer class="footer-v13">
-      <div class="footer-util-row">
-        <button class="util-link" data-action="go" data-page="ready">← <span>${tr('返回待机', 'Home')}</span></button>
-        <button class="util-link ${!isWater ? 'is-cur' : ''}" data-action="steam-tab" data-tab="steam" ${isHotWater ? 'disabled' : ''}>${iconDockSteam()}<span>${t(ui.lang, 'steamTab')}</span></button>
-        <button class="util-link ${isWater ? 'is-cur' : ''}" data-action="steam-tab" data-tab="water" ${isSteaming ? 'disabled' : ''}>${iconDockWater()}<span>${t(ui.lang, 'hotWaterTab')}</span></button>
-        <button class="util-link${isGhc ? ' is-ghc' : ''}" data-action="flush">${iconDockFlush()}<span>${isGhc ? tr('机身冲洗', 'Machine Flush') : t(ui.lang, 'flush')}</span></button>
-        <button class="util-link" data-action="tare">${iconDockTare()}<span>${t(ui.lang, 'tare')}</span></button>
-      </div>
-      <div class="footer-action-row">
+    <footer class="footer-v13 footer-v14-ready process-footer">
+      <div class="process-status">
         <div class="footer-scale-zone">
           <div class="footer-scale-readout tabular">
             <strong id="steam-prog-text">${valStr}${unit} / ${target}${unit}</strong>
@@ -2517,17 +2517,23 @@ function renderSteamPage(state) {
           <div class="footer-progress-wrap">
             <div class="footer-progress-track"><div id="steam-prog-fill" class="footer-progress-fill" style="width:${unknown ? 0 : progress}%"></div></div>
             <div class="footer-progress-meta tabular">
-              <span>${isStopped ? tr('已手动停止', 'Stopped manually') : active ? (isWater ? tr('正在注水…', 'Pouring…') : tr('正在打奶泡…', 'Steaming…')) : tr('定时/定量自动停机', 'Auto-stop ready')}</span>
-              <span>${isWater ? `${state.hotWaterTemp}°C · ${tr('秤', 'Scale')} ${sw === '—' ? '—' : sw + 'g'}` : `${state.steamTemp}°C · ${state.steamFlow.toFixed(1)} mL/s`}</span>
+              <span>${isStopped ? tr('已手动停止', 'Stopped manually') : active ? (isWater ? tr('正在注水…', 'Pouring…') : tr('正在打奶泡…', 'Steaming…')) : (isWater ? tr('定量出水', 'Volume limit') : tr('定时蒸汽', 'Timed steam'))}</span>
+              <span id="process-meta">${isWater ? `${state.hotWaterTemp}°C · ${tr('秤', 'Scale')} ${sw === '—' ? '—' : sw + 'g'}` : `${state.steamTemp}°C · ${state.steamFlow.toFixed(1)} mL/s`}</span>
             </div>
           </div>
         </div>
-        <div class="footer-cta-group">
           ${
             !isWater
               ? `<button class="btn-sec-v13 ${state.live.purging ? 'is-active' : ''}" data-action="purge">${state.live.purging ? t(ui.lang, 'purging') : t(ui.lang, 'purgeWand')}</button>`
-              : `<button class="btn-sec-v13" data-action="tare">${t(ui.lang, 'tare')}</button>`
+              : ''
           }
+      </div>
+      <div class="footer-unified-row">
+        <button class="util-link" data-action="go" data-page="ready">← <span>${tr('返回待机', 'Home')}</span></button>
+        <button class="util-link ${!isWater ? 'is-cur' : ''}" data-action="steam-tab" data-tab="steam" ${isHotWater ? 'disabled' : ''}>${iconDockSteam()}<span>${t(ui.lang, 'steam')}</span></button>
+        <button class="util-link ${isWater ? 'is-cur' : ''}" data-action="steam-tab" data-tab="water" ${isSteaming ? 'disabled' : ''}>${iconDockWater()}<span>${t(ui.lang, 'hotWater')}</span></button>
+        <button class="util-link${isGhc ? ' is-ghc' : ''}" data-action="flush">${iconDockFlush()}<span>${isGhc ? tr('机身冲洗', 'Machine Flush') : t(ui.lang, 'flush')}</span></button>
+        <button class="util-link" data-action="tare">${iconDockTare()}<span>${t(ui.lang, 'tare')}</span></button>
           ${
             active
               ? `<button class="btn-stop btn-stop-v13" data-action="stop">${isWater ? t(ui.lang, 'stopWater') : t(ui.lang, 'stopSteam')}</button>`
@@ -2535,7 +2541,6 @@ function renderSteamPage(state) {
                 ? `<button class="btn-primary btn-brew-v13${isGhc ? ' is-ghc' : ''}" data-action="hotwater-go">${isGhc ? iconGhc() : iconPlay()}<span>${isGhc ? tr('机身启动热水', 'Water on Machine') : isStopped ? tr('重新出水', 'Restart') : t(ui.lang, 'startWater')}</span></button>`
                 : `<button class="btn-primary btn-brew-v13${isGhc ? ' is-ghc' : ''}" data-action="start-steam">${isGhc ? iconGhc() : iconPlay()}<span>${isGhc ? tr('机身启动蒸汽', 'Steam on Machine') : isStopped ? tr('重新打奶', 'Restart') : t(ui.lang, 'startSteam')}</span></button>`
           }
-        </div>
       </div>
     </footer>
   </main>`;
@@ -3399,6 +3404,15 @@ function renderQuickControlPanel(state) {
                 </div>
                 <button type="button" class="toggle ${ui.recipeLocked ? 'on' : ''}" data-action="toggle-recipe-lock" role="switch" aria-checked="${ui.recipeLocked}" aria-label="${tr('配方防误触锁', 'Recipe Lock')}"></button>
               </div>
+              <div class="qp-item qp-switch-row">
+                <div class="qp-item-meta">
+                  <div class="qp-item-title">${tr('机身冲洗时长','Flush duration')}</div>
+                  <div class="qp-item-desc">${tr('下次冲洗时确认变更','Confirm changes on next flush')}</div>
+                </div>
+                <div class="segmented flush-choices">
+                  ${[3, 5, 7].map(n => `<button type="button" data-action="set-flush-time" data-seconds="${n}" aria-pressed="${ui.flushSeconds === n}" class="${ui.flushSeconds === n ? 'active' : ''}">${n}s</button>`).join('')}
+                </div>
+              </div>
             </div>
           </section>
 
@@ -3773,14 +3787,14 @@ function render() {
           ${
             ui.confirmModal.body ??
             tr(
-              `当前机器冲洗时间为 <strong>${esc(ui.confirmModal.currentTimeout)} 秒</strong>。确认后将持久修改机器冲洗时间为 <strong>3 秒</strong>，不会自动启动冲洗。`,
-              `Current machine flush time is <strong>${esc(ui.confirmModal.currentTimeout)}s</strong>. Confirm to permanently change it to <strong>3s</strong>; this will not start flushing.`,
+              `当前机器冲洗时间为 <strong>${esc(ui.confirmModal.currentTimeout)} 秒</strong>。确认后将持久修改机器冲洗时间为 <strong>${ui.confirmModal.seconds} 秒</strong>，不会自动启动冲洗。`,
+              `Current machine flush time is <strong>${esc(ui.confirmModal.currentTimeout)}s</strong>. Confirm to permanently change it to <strong>${ui.confirmModal.seconds}s</strong>; this will not start flushing.`,
             )
           }
         </div>
         <div style="display:flex;justify-content:flex-end;gap:10px;">
           <button class="pill-btn" data-action="confirm-cancel">${esc(ui.confirmModal.cancelLabel || tr('取消', 'Cancel'))}</button>
-          <button class="${ui.confirmModal.danger ? 'btn-stop' : 'btn-primary'}" data-action="confirm-ok">${esc(ui.confirmModal.okLabel || tr('确认改为 3 秒', 'Set to 3s'))}</button>
+          <button class="${ui.confirmModal.danger ? 'btn-stop' : 'btn-primary'}" data-action="confirm-ok">${esc(ui.confirmModal.okLabel || tr(`确认改为 ${ui.confirmModal.seconds} 秒`, `Set to ${ui.confirmModal.seconds}s`))}</button>
         </div>
       </div>
     </div>`
@@ -4344,6 +4358,14 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'v120-toggle-screensaver') {
     ui.screensaverEnabled = !ui.screensaverEnabled;
+    savePrefs();
+    render();
+    return;
+  }
+  if (action === 'set-flush-time') {
+    const seconds = Number(el.dataset.seconds);
+    if (![3, 5, 7].includes(seconds) || bridge.busy) return;
+    ui.flushSeconds = seconds;
     savePrefs();
     render();
     return;
@@ -5007,7 +5029,7 @@ document.addEventListener('click', async (ev) => {
   } else if (action === 'flush') {
     ui.quickPanelOpen = false;
     ui.quickPanelFocus = null;
-    bridge.startFlush(confirmFlush3s);
+    await bridge.startFlush(confirmFlushTime, ui.flushSeconds);
   } else if (action === 'hotwater-go') {
     ui.quickPanelOpen = false;
     ui.quickPanelFocus = null;
@@ -5508,6 +5530,7 @@ bridge.init(false).then(async () => {
         waterUnit: ['mm', 'ml', 'pct'].includes(kv.waterUnit) ? kv.waterUnit : ui.waterUnit,
         waterFullMm: Number.isFinite(kv.waterFullMm) ? kv.waterFullMm : ui.waterFullMm,
         waterFullMl: Number.isFinite(kv.waterFullMl) ? kv.waterFullMl : ui.waterFullMl,
+        flushSeconds: [3, 5, 7].includes(kv.flushSeconds) ? kv.flushSeconds : ui.flushSeconds,
         chimeEnabled: typeof kv.chimeEnabled === 'boolean' ? kv.chimeEnabled : ui.chimeEnabled,
         chimeTone: CHIME_TONES.some((x) => x.id === kv.chimeTone) ? kv.chimeTone : ui.chimeTone,
       });

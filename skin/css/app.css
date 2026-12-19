@@ -6533,3 +6533,41 @@ html:lang(en) .subbar-v13 .subbar-bean {
 @media (max-width: 1060px) {
   .topbar-v13:has(.demo-badge) .status-badge.idle:not(.demo-badge) { display: none; }
 }
+
+/* Steam and water share the home dock. Status stays above the touch targets. */
+.process-preset {
+  color: var(--accent);
+  font-size: clamp(14px, 1.35vw, 19px);
+  font-weight: 600;
+  text-align: right;
+}
+.process-footer .process-status {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 7px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.process-status .footer-scale-readout { cursor: default; }
+.process-status .footer-progress-meta { font-size: clamp(12px, 1.1vw, 16px); }
+.process-status .btn-sec-v13 { min-height: 40px; padding: 4px 16px; }
+.process-footer .footer-unified-row .is-cur {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.process-footer .btn-stop-v13 { width: 100%; min-width: 0; min-height: 44px; }
+.flush-choices button { min-width: 44px; min-height: 38px; padding-inline: 8px; }
+.qp-item-desc { font-size: 12px; color: var(--ink-muted); }
+@media(max-height:600px){
+  .process-footer .process-status { padding: 3px 12px; gap: 10px; }
+  .process-status .footer-scale-readout strong { font-size: 17px; }
+  .process-status .btn-sec-v13 { min-height: 36px; font-size: 13px; }
+}
+@media (max-height: 560px) {
+  .stage-body-v13 .steam-col-v13 { gap: 6px; padding: 6px 16px !important; }
+  .steam-col-v13 .slider-card-v13 .slider-row { padding-block: 2px; }
+  .steam-col-v13 .slider-val { font-size: 22px; }
+  .steam-col-v13 .steam-sub-v13 { display: none; }
+  .steam-col-v13 .slider-card-v13 { padding-block: 0; }
+}
