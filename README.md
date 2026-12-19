@@ -4,9 +4,26 @@
 
 [下载安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.4.5/cremaflow-1.4.5.zip) · [安装与更新](#安装与更新) · [全部功能入口](docs/入口速查.md) · [完整压测记录](docs/回归记录-v1.4.5.md) · [v1.4.5 发布说明](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.4.5)
 
-| 日间 · CremaGlass | 夜间 · NakedFlow |
+## v1.4.5 界面预览
+
+以下截图来自 v1.4.5 安装包的离线演示。点击图片可查看原图。
+
+| 映杯 · 日间萃取 | 鎏金 · 夜间萃取 |
 | --- | --- |
-| ![日间界面](docs/images/cremaglass-pro.jpg) | ![夜间界面](docs/images/nakedflow-pro.jpg) |
+| ![日间萃取中的手柄、杯重和实时曲线](docs/images/v1.4.5/01-cremaglass-brew.png) | ![夜间萃取中的压力、流速和出液进度](docs/images/v1.4.5/02-nakedflow-brew.png) |
+
+<details>
+<summary>查看待机首页、曲线编辑、打奶和热水（6 张）</summary>
+
+| 日间首页 | 夜间首页 |
+| --- | --- |
+| ![日间待机与底栏六键](docs/images/v1.4.5/03-cremaglass-home.png) | ![夜间待机与快捷调节入口](docs/images/v1.4.5/04-nakedflow-home.png) |
+| **拖动曲线 · 草稿预览** | **分段编辑 · 另存与导出** |
+| ![拖动控制点调整压力、流速或阶段时长](docs/images/v1.4.5/05-curve-draft.png) | ![编辑分段参数并导出 JSON 或另存为新方案](docs/images/v1.4.5/06-profile-editor.png) |
+| **蒸汽打奶** | **定量热水** |
+| ![打奶计时与蒸汽参数](docs/images/v1.4.5/07-steam.png) | ![热水出水进度与目标体积](docs/images/v1.4.5/08-hot-water.png) |
+
+</details>
 
 ## 从选豆到复盘
 
