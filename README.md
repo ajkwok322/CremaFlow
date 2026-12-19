@@ -1,19 +1,36 @@
 # CremaFlow · 映杯与鎏金
 
-CremaFlow 是为 Decent Espresso 的 Decaid 控制软件设计的横屏皮肤。可以在日间和夜间主题下查看萃取压力、温度、流量与杯重，管理咖啡豆和出品单，编辑分段方案，复盘历史曲线。演示模式可在没有咖啡机时体验萃取、蒸汽和热水。
+**为 Decent Espresso 的 Decaid 平板设计的横屏咖啡工作台。** 从选豆、调整方案到萃取复盘，CremaFlow 把同一杯咖啡的准备、制作和记录连在一起。支持简体中文、繁體中文和 English，无需登录即可使用本地功能。
 
-[下载 v1.4.4](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.4.4) · [皮肤源码](skin/) · [开源许可证](LICENSE)
+[下载安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.4.5/cremaflow-1.4.5.zip) · [安装与更新](#安装与更新) · [全部功能入口](docs/入口速查.md) · [完整压测记录](docs/回归记录-v1.4.5.md) · [v1.4.5 发布说明](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.4.5)
 
 | 日间 · CremaGlass | 夜间 · NakedFlow |
 | --- | --- |
 | ![日间界面](docs/images/cremaglass-pro.jpg) | ![夜间界面](docs/images/nakedflow-pro.jpg) |
 
+## 从选豆到复盘
+
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 准备一杯 | 在豆仓选豆、查看库存和专属配方。连续制作多杯时，用出品单安排顺序。 |
+| 调整方案 | 进入 Decaid 方案库，搜索、收藏或导入 JSON。在首页调粉量、目标出液与温度，按阶段编辑压力、流速和时间。 |
+| 观察萃取 | 日夜主题下都能看出液动画、实时压力、水温、流速与杯重。打开鬼影参考线，对比这杯和上一条参考曲线。 |
+| 打奶与出水 | 用固定底栏切换蒸汽、热水，选择预设或微调参数。冲洗与去皮也在底栏。 |
+| 复盘与分享 | 拖动曲线回看时间点，记录风味、评分和笔记，设为参考线、导出图片或上传萃取记录。 |
+
+## v1.4.5 · 把调好的曲线留给下一杯
+
+1. 在 **萃取 → 拖曲线** 上下拖圆点调压力或流速，左右拖分隔线调前段时长。草稿可撤销，离开页面前请先保存。
+2. 点 **另存 / 导出 → 另存为新方案**，为副本命名。原方案保留。连接时保存至 Decaid 本地，离线演示时保存在演示环境。
+3. 在 **方案库 → 我的方案** 点击副本，核对顶栏名称和阶段参数后再启动。换平板后若没有该分类，可在「全部」刷新并搜索名称。
+
+本版修复回读新曲线时可能显示旧名称的问题，移除蒸汽和热水页多余的「自定义」标签。分享方案请导出 JSON，上传实际出品请到历史记录选择对应的一杯。
+
+**验证范围**　79 项自动化测试通过，另完成三语言双主题模拟回归及 250 次快捷面板开关测试。[查看测试明细、异常复测和待上机项目](docs/回归记录-v1.4.5.md)。
+
 ## 操作提示
 
-[查看 v1.4.5 功能入口速查](docs/入口速查.md) · 曲线草稿、另存与应用、方案交换、历史上传、快捷调节和完整设置。
-
-
-- v1.4.4 的萃取、蒸汽和热水操作页共用底栏。前三键仅切换模式，第四、第五键为冲洗和去皮，右侧为当前模式的启动或停止。机身控制开启时按机身按键启动。首页休眠和唤醒入口仅保留在顶栏。
+- v1.4.5 的萃取、蒸汽和热水操作页共用底栏。前三键仅切换模式，第四、第五键为冲洗和去皮，右侧为当前模式的启动或停止。机身控制开启时按机身按键启动。首页休眠和唤醒入口仅保留在顶栏。
 
 - 首页第二栏直接进入 Decaid 方案库和快捷调节。语言按钮显示当前语言，点按循环切换。
 - 长按休眠键 0.8 秒发送休眠指令，提前松开或滑出可取消。休眠后单击唤醒会启动预热。
@@ -24,7 +41,7 @@ CremaFlow 是为 Decent Espresso 的 Decaid 控制软件设计的横屏皮肤。
 ## 安装与更新
 
 1. 在 Decaid 的 **Skins → ⚙ → Install skin → GitHub Release** 中填写仓库名 `ajkwok322/CremaFlow`。Asset 留空，选择安装。
-2. 也可以下载 [cremaflow-1.4.4.zip](https://github.com/ajkwok322/CremaFlow/releases/download/v1.4.4/cremaflow-1.4.4.zip)，在 **ZIP file** 中直接导入，保留压缩格式。源码归档用于开发，请勿作为皮肤导入。
+2. 也可以下载 [cremaflow-1.4.5.zip](https://github.com/ajkwok322/CremaFlow/releases/download/v1.4.5/cremaflow-1.4.5.zip)，在 **ZIP file** 中直接导入，保留压缩格式。源码归档用于开发，请勿作为皮肤导入。
 3. 启用 **映杯 · 鎏金**。首次使用建议先在设置的「演示与关于」中试用。实机启动取决于 Decaid 和机身按键配置，启动方式未知时不会下发启动命令。
 4. 升级前可从设置导出工作台快照。演示方案副本存放在当前浏览器本地，清除数据或迁移设备前请另行导出重要方案。
 
@@ -32,6 +49,7 @@ CremaFlow 是为 Decent Espresso 的 Decaid 控制软件设计的横屏皮肤。
 
 | Git 标签 | 皮肤版本 | 安装包 | 主要变化 |
 | --- | --- | --- | --- |
+| [v1.4.5](https://github.com/ajkwok322/CremaFlow/tree/v1.4.5) | 1.4.5 | cremaflow-1.4.5.zip | 曲线草稿、撤销、我的方案、方案回读修复、简化蒸汽与热水页 |
 | [v1.4.4](https://github.com/ajkwok322/CremaFlow/tree/v1.4.4) | 1.4.4 | cremaflow-1.4.4.zip | 三模式固定底栏、统一停止键和小屏复盘优化 |
 | [v1.4.3](https://github.com/ajkwok322/CremaFlow/tree/v1.4.3) | 1.4.3 | cremaflow-1.4.3.zip | 统一蒸汽和热水底栏，可选冲洗时长 |
 | [v1.4.2](https://github.com/ajkwok322/CremaFlow/tree/v1.4.2) | 1.4.2 | cremaflow-1.4.2.zip | 修复历史刷新干扰配方同步，新增首页方案库、上杯出液、长按休眠和三语导航 |
@@ -39,20 +57,20 @@ CremaFlow 是为 Decent Espresso 的 Decaid 控制软件设计的横屏皮肤。
 | [v1.4.0](https://github.com/ajkwok322/CremaFlow/tree/v1.4.0) | 1.4.0 | cremaflow-1.4.0.zip | E2 快捷面板、配方锁持久化、演示方案与设备状态、外部启动时收起弹窗、当前杯记录匹配、OAuth2 |
 | [v1.3.3](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.3.3) | 1.3.3 | cremaflow-1.3.3.zip | 历史发行版，采用旧登录流程 |
 
-自 v1.4.0 起，标签中的 `skin/` 文件原样放在安装包根目录，另含仓库的 `LICENSE`。没有混淆、压缩改写或代码合并。源码附件 `CremaFlow-1.4.4-source.tar.gz` 还包括构建脚本、测试和独立部署的回调页。
+自 v1.4.0 起，标签中的 `skin/` 文件原样放在安装包根目录，另含仓库的 `LICENSE`。没有混淆、压缩改写或代码合并。源码附件 `CremaFlow-1.4.5-source.tar.gz` 还包括构建脚本、测试和独立部署的回调页。
 
 ## 本地构建与验证
 
 使用 Node.js 22.16+、npm、Info-ZIP 的 zip 和 unzip。在 macOS 或 Linux 上运行以下命令。
 
 ```sh
-git clone --branch v1.4.4 --depth 1 https://github.com/ajkwok322/CremaFlow.git
+git clone --branch v1.4.5 --depth 1 https://github.com/ajkwok322/CremaFlow.git
 cd CremaFlow
 npm ci
 npm test
 npm run build
 cd dist
-shasum -a 256 -c cremaflow-1.4.4.zip.sha256
+shasum -a 256 -c cremaflow-1.4.5.zip.sha256
 ```
 
 构建脚本检查版本和资源引用，并把压缩包中的每个文件与源码逐字节比较。核对下载文件时，将安装包及其同名 .sha256 放在同一目录执行最后一行。测试使用模拟数据，不能代替真机验收。
