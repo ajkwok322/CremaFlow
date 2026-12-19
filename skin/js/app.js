@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.4.3';
+const APP_VERSION = '1.4.4';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -507,6 +507,8 @@ function renderUpdateBanner(state) {
 function getSafetyBarData(s) {
   const active = isActiveRunState(s.machineState);
   const show = Boolean(active || s.starting || s.stopStatus);
+  const processPage = ['ready', 'extract', 'steam'].includes(ui.page);
+  const localStop = processPage && (!ui.extractFullscreen || s.machineState === 'espresso');
   let status = '';
   if (s.stopStatus === 'failed')
     status = tr(
@@ -524,18 +526,14 @@ function getSafetyBarData(s) {
     status = tr('配方未确认，核对机器设置后重新同步', 'Check machine settings and resync');
   else if (s.mode === 'live' && s.ghcRequired === null)
     status = tr('未读到 GHC 状态，请重新同步', 'GHC status unavailable. Please resync.');
-  else if (s.mode === 'live' && s.ghcRequired === true)
+  else if (s.mode === 'live' && s.ghcRequired === true && !show && (!processPage || ui.quickPanelOpen))
     status = tr('GHC 机身控制已启用，请用机身按键启动', 'GHC enabled. Use machine controls to start.');
   if (!show && !status) return null;
   const retry =
     s.mode === 'live' && s.connected && !s.saving && !show && (!s.workflowReady || s.ghcRequired === null);
-  const hasLocalStop =
-    ui.page === 'extract' ||
-    (ui.page === 'steam' &&
-      ((ui.steamTab === 'steam' && s.machineState === 'steam') ||
-        (ui.steamTab === 'water' && s.machineState === 'hotwater')));
-  if (hasLocalStop && !status) return null;
-  return { show, status, retry, text: status || esc(s.machineState.toUpperCase()) };
+  // The mode-specific button already explains GHC. Keep connection and stop warnings visible.
+  if (localStop && show && !status) return null;
+  return { show, localStop, status, retry, text: status || esc(s.machineState.toUpperCase()) };
 }
 
 function shouldDockSafetyInQuickPanel(s) {
@@ -550,7 +548,7 @@ function safetyBar(s) {
   if (!info.show && shouldDockSafetyInQuickPanel(s)) return '';
   return `<div class="guard-bar" role="status">${info.text}
  ${info.retry ? '<button class="pill-btn" data-action="sync">' + tr('重新同步', 'Resync') + '</button>' : ''}
- ${info.show ? '<button class="guard-stop" data-action="stop">' + t(ui.lang, 'stop') + '</button>' : ''}</div>`;
+ ${info.show && !info.localStop ? '<button class="guard-stop" data-action="stop">' + t(ui.lang, 'stop') + '</button>' : ''}</div>`;
 }
 
 function savePrefs() {
@@ -977,7 +975,7 @@ function renderTopTempInner(state) {
 }
 
 function renderTopBar(state) {
-  const isSubPage = ['steam', 'profiles', 'history', 'settings'].includes(ui.page) || (ui.page === 'extract' && !ui.recapShot && state.machineState !== 'espresso' && !state.stopped);
+  const isSubPage = ['profiles', 'history', 'settings'].includes(ui.page) || (ui.page === 'extract' && !ui.recapShot && state.machineState !== 'espresso' && !state.stopped);
   const brandFull = ui.theme === 'crema' ? t(ui.lang, 'brandCrema') : t(ui.lang, 'brandNaked');
   const brandLabel = ui.theme === 'crema' ? tr('映杯', 'Crema') : tr('鎏金', 'Naked');
   const active =
@@ -999,6 +997,7 @@ function renderTopBar(state) {
   if (state.stopped) badgeText = tr('已手动停止', 'Stopped manually');
   if (state.mode === 'live' && state.noMachineAtStartup) badgeText = tr('未连接', 'Offline');
   else if (state.mode === 'live' && (state.stale || !state.connected)) badgeText = tr('状态未知', 'Unknown');
+  else if (state.machineState === 'sleeping') badgeText = tr('休眠中', 'Sleeping');
   else if (state.machineState === 'flush') badgeText = tr('冲洗中', 'Flushing');
   else if (!active && state.machineState !== 'idle' && !isRecap) badgeText = esc(state.machineState);
   else if (isGhcUnknown(state) && !active && !state.stopped && !isRecap) badgeText = tr('正在确认启动方式', 'Checking start mode');
@@ -1006,7 +1005,7 @@ function renderTopBar(state) {
   const showProfileDrop = ui.page === 'ready' || ui.page === 'extract';
 
   return `
-  <header class="topbar topbar-v13${showProfileDrop ? ' has-profile-drop' : ''}">
+  <header class="topbar topbar-v13${ui.page === 'extract' ? ' on-extract' : ''}${showProfileDrop ? ' has-profile-drop' : ''}">
     <div class="topbar-left">
       ${
         isSubPage
@@ -1788,6 +1787,43 @@ function getEstimatedShotTime(profile, history = []) {
   return { seconds: getPlannedDuration(profile), isRef: false };
 }
 
+// All standard process views use the same six touch targets. Mode selection
+// never issues a machine command. The final target owns start and stop.
+function renderProcessDock(state, mode) {
+  const ghc = state.mode === 'live' && state.ghcRequired === true;
+  const unknown = isGhcUnknown(state);
+  const running = isActiveRunState(state.machineState);
+  const locked = running || state.starting || state.stopStatus;
+  const modes = [
+    ['espresso', 'go', 'ready', iconCup(), tr('萃取', 'Espresso')],
+    ['steam', 'go', 'steam', iconDockSteam(), t(ui.lang, 'steam')],
+    ['water', 'open-water', '', iconDockWater(), t(ui.lang, 'hotWater')],
+  ];
+  const navigation = modes.map(([key, action, page, icon, label]) => {
+    const current = key === mode;
+    return `<button class="util-link${current ? ' is-cur' : ''}" data-action="${action}"
+      ${page ? `data-page="${page}"` : ''} data-mode="${key}" aria-pressed="${current}" ${locked ? 'disabled' : ''}>
+      ${icon}<span>${label}</span></button>`;
+  }).join('');
+  const [action, start, physical, stop] = {
+    espresso: ['start-espresso', state.mode === 'demo' ? t(ui.lang, 'demoBrew') : t(ui.lang, 'startBrew'),
+      tr('机身启动萃取', 'Brew on Machine'), tr('停止萃取', 'Stop brew')],
+    steam: ['start-steam', t(ui.lang, 'startSteam'), tr('机身启动蒸汽', 'Steam on Machine'), t(ui.lang, 'stopSteam')],
+    water: ['hotwater-go', t(ui.lang, 'startWater'), tr('机身启动热水', 'Water on Machine'), t(ui.lang, 'stopWater')],
+  }[mode];
+  const label = unknown ? tr('确认启动方式中', 'Checking mode') : ghc ? physical : start;
+  const sameRun = state.machineState === (mode === 'water' ? 'hotwater' : mode);
+  return `<div class="footer-unified-row">
+    ${navigation}
+    <button class="util-link${ghc ? ' is-ghc' : ''}" data-action="flush">${iconDockFlush()}<span>${ghc ? tr('机身冲洗', 'Machine Flush') : t(ui.lang, 'flush')}</span></button>
+    <button class="util-link" data-action="tare">${iconDockTare()}<span>${t(ui.lang, 'tare')}</span></button>
+    ${locked
+      ? `<button class="btn-stop btn-stop-v13" data-action="stop">${sameRun ? stop : t(ui.lang, 'stop')}</button>`
+      : `<button class="btn-primary btn-brew-v13 ${state.mode === 'demo' ? 'is-demo' : 'is-live'}${ghc ? ' is-ghc' : ''}" data-action="${action}" ${unknown ? 'disabled' : ''}>
+          ${ghc ? iconGhc() : iconPlay()}<span>${label}</span></button>`}
+  </div>`;
+}
+
 function renderReadyPage(state) {
   const profile = bridge.getActiveProfile();
   const base = ensureParamBaseline(state);
@@ -1798,13 +1834,6 @@ function renderReadyPage(state) {
   const ratio = (state.targetYield / Math.max(1, state.dose)).toFixed(1);
   const est = getEstimatedShotTime(profile, state.history);
   const estTime = getPlannedDuration(profile);
-  const isGhc = state.mode === 'live' && state.ghcRequired === true;
-  const scaleReading = reading(state, state.scaleWeight, true);
-  const scalePct =
-    state.targetYield > 0 && Number.isFinite(state.scaleWeight) && !(state.mode === 'live' && state.scaleStale)
-      ? Math.max(0, Math.min(100, Math.round((state.scaleWeight / state.targetYield) * 100)))
-      : 0;
-
   return `
   <main class="main-stage main-stage-v13">
     <div class="stage-body-v13">
@@ -1885,16 +1914,7 @@ function renderReadyPage(state) {
     </div>
 
     <footer class="footer-v13 footer-v14-ready">
-      <div class="footer-unified-row">
-        <button class="util-link" data-action="go" data-page="steam">${iconDockSteam()}<span>${t(ui.lang, 'steam')}</span></button>
-        <button class="util-link" data-action="open-water">${iconDockWater()}<span>${t(ui.lang, 'hotWater')}</span></button>
-        <button class="util-link${isGhc ? ' is-ghc' : ''}" data-action="flush">${iconDockFlush()}<span>${isGhc ? tr('机身冲洗', 'Machine Flush') : t(ui.lang, 'flush')}</span></button>
-        <button class="util-link util-tare-merged" data-action="tare" title="${t(ui.lang, 'tare')}">${iconDockTare()}<span>${t(ui.lang, 'tare')}</span><em id="dock-tare-val" class="dock-tare-badge tabular">${scaleReading === '—' ? '—' : `${scaleReading}g`}</em></button>
-        <button class="util-link" data-action="machine-sleep-toggle" data-power="${state.machineState==='sleeping'?'wake':'sleep'}" >${iconPower()}<span>${state.machineState === 'sleeping' ? tr('唤醒', 'Wake') : tr('休眠', 'Sleep')}</span></button>
-        <button class="btn-primary btn-brew-v13 ${state.mode === 'demo' ? 'is-demo' : 'is-live'}${isGhc ? ' is-ghc' : ''}" data-action="start-espresso" ${isGhcUnknown(state) ? 'disabled' : ''}>
-          ${isGhc ? iconGhc() : iconPlay()}<span>${isGhcUnknown(state) ? tr('正在确认启动方式', 'Checking start mode') : state.mode === 'demo' ? t(ui.lang, 'demoBrew') : isGhc ? tr('机身启动萃取', 'Start on Machine') : t(ui.lang, 'startBrew')}</span>
-        </button>
-      </div>
+      ${renderProcessDock(state, 'espresso')}
     </footer>
   </main>`;
 }
@@ -1997,7 +2017,6 @@ function renderExtractPage(state) {
   const diag = diagShot ? analyzeShotDialIn(diagShot, tr) : null;
   const copilot = isRecap ? buildDialInCopilot(ui.copilotTaste, ui.recapShot, state) : null;
   const isPinned = Boolean(ui.recapShot?.id && ui.pinnedGhost?.shotId === ui.recapShot.id);
-  const isGhc = state.mode === 'live' && state.ghcRequired === true;
   const isBrewing = state.machineState === 'espresso';
   const isNearGoal = isBrewing && pct >= 85 && pct < 100;
   const nextDrink = isRecap && ui.drinkQueue.length ? ui.drinkQueue[0] : null;
@@ -2117,7 +2136,7 @@ function renderExtractPage(state) {
             </span>
             ${
               isRecap || isStopped
-                ? `<button class="stages-link-btn" data-action="go" data-page="ready">${tr('返回待机', 'Next shot')}</button>`
+                ? ''
                 : `<span id="extract-stage-count" class="tabular">${t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length)}</span>`
             }
           </div>
@@ -2130,18 +2149,8 @@ function renderExtractPage(state) {
       </section>
     </div>
 
-    <footer class="footer-v13${!isRecap && !isStopped ? ' is-brewing-footer' : ''}">
-      ${
-        isRecap || isStopped
-          ? `<div class="footer-util-row">
-              <button class="util-link" data-action="go" data-page="steam">${iconDockSteam()}<span>${t(ui.lang, 'steam')}</span></button>
-              <button class="util-link${isGhc ? ' is-ghc' : ''}" data-action="flush">${iconDockFlush()}<span>${isGhc ? tr('机身冲洗', 'Machine Flush') : t(ui.lang, 'flush')}</span></button>
-              <button class="util-link" data-action="tare">${iconDockTare()}<span>${t(ui.lang, 'tare')}</span></button>
-              <button class="util-link" data-action="go" data-page="history">${iconChart()}<span>${t(ui.lang, 'history')}</span></button>
-            </div>`
-          : ''
-      }
-      <div class="footer-action-row">
+    <footer class="footer-v13 footer-v14-ready process-footer">
+      <div class="process-status">
         <div class="footer-scale-zone">
           <div class="footer-scale-readout tabular">
             <span class="footer-scale-tag">${isRecap ? tr('实测', 'Saved') : tr('出液', 'Yield')}</span>
@@ -2155,23 +2164,11 @@ function renderExtractPage(state) {
             </div>
           </div>
         </div>
-        <div class="footer-cta-group">
-          ${
-            isRecap || isStopped
-              ? `<button class="btn-sec-v13" data-action="go" data-page="ready">${tr('返回待机', 'Home')}</button>
-                 ${
-                   nextDrink
-                     ? `<button class="btn-primary btn-brew-v13 btn-again-v13" data-action="queue-next-step">
-                          ${nextDrink.nextKind === 'steam' ? iconDockSteam() : iconDockWater()}<span>${tr('下一步：' + nextDrink.nextZh, 'Next: ' + nextDrink.nextEn)}</span>
-                        </button>`
-                     : `<button class="btn-primary btn-brew-v13 btn-again-v13${isGhc ? ' is-ghc' : ''}" data-action="start-espresso">
-                          ${isGhc ? iconGhc() : '↻'}<span>${isGhc ? tr('机身启动', 'Machine Start') : tr('再来一杯', 'Brew again')}</span>
-                        </button>`
-                 }`
-              : `<button class="btn-stop btn-stop-v13" data-action="stop">${t(ui.lang, 'stop')}</button>`
-          }
-        </div>
+        ${nextDrink ? `<button class="btn-sec-v13" data-action="queue-next-step">
+          ${nextDrink.nextKind === 'steam' ? iconDockSteam() : iconDockWater()}
+          ${tr('下一步：' + nextDrink.nextZh, 'Next: ' + nextDrink.nextEn)}</button>` : ''}
       </div>
+      ${renderProcessDock(state, 'espresso')}
     </footer>
   </main>`;
 }
@@ -2192,15 +2189,7 @@ function updateTopBarLiveDOM(state) {
   document.querySelectorAll('.js-top-temp, #top-temp').forEach((el) => {
     el.innerHTML = tempHtml;
   });
-  const dockTareEl = document.getElementById('dock-tare-val');
-  if (dockTareEl) {
-    const w = reading(state, state.scaleWeight, true);
-    dockTareEl.textContent = w === '—' ? '—' : `${w}g`;
-  }
-  const scaleBar = document.getElementById('footer-scale-bar');
-  if (scaleBar && state.targetYield > 0 && Number.isFinite(state.scaleWeight) && !(state.mode === 'live' && state.scaleStale)) {
-    scaleBar.style.width = `${Math.max(0, Math.min(100, Math.round((state.scaleWeight / state.targetYield) * 100)))}%`;
-  }
+
 }
 
 function updateExtractLiveDOM(state) {
@@ -2385,7 +2374,6 @@ function renderSteamPage(state) {
   const { target, amount, progress, unit } = processStats(state, isWater);
   const unknown = frame.mode === 'live' && (frame.stale || (isWater && frame.live.waterUnknown));
   const valStr = unknown ? '—' : (frame.mode === 'live' && isWater ? '≈' : '') + amount;
-  const isGhc = state.mode === 'live' && state.ghcRequired === true;
   const sw = reading(frame, frame.scaleWeight, true);
 
   const preset = isWater
@@ -2528,20 +2516,7 @@ function renderSteamPage(state) {
               : ''
           }
       </div>
-      <div class="footer-unified-row">
-        <button class="util-link" data-action="go" data-page="ready">← <span>${tr('返回待机', 'Home')}</span></button>
-        <button class="util-link ${!isWater ? 'is-cur' : ''}" data-action="steam-tab" data-tab="steam" ${isHotWater ? 'disabled' : ''}>${iconDockSteam()}<span>${t(ui.lang, 'steam')}</span></button>
-        <button class="util-link ${isWater ? 'is-cur' : ''}" data-action="steam-tab" data-tab="water" ${isSteaming ? 'disabled' : ''}>${iconDockWater()}<span>${t(ui.lang, 'hotWater')}</span></button>
-        <button class="util-link${isGhc ? ' is-ghc' : ''}" data-action="flush">${iconDockFlush()}<span>${isGhc ? tr('机身冲洗', 'Machine Flush') : t(ui.lang, 'flush')}</span></button>
-        <button class="util-link" data-action="tare">${iconDockTare()}<span>${t(ui.lang, 'tare')}</span></button>
-          ${
-            active
-              ? `<button class="btn-stop btn-stop-v13" data-action="stop">${isWater ? t(ui.lang, 'stopWater') : t(ui.lang, 'stopSteam')}</button>`
-              : isWater
-                ? `<button class="btn-primary btn-brew-v13${isGhc ? ' is-ghc' : ''}" data-action="hotwater-go">${isGhc ? iconGhc() : iconPlay()}<span>${isGhc ? tr('机身启动热水', 'Water on Machine') : isStopped ? tr('重新出水', 'Restart') : t(ui.lang, 'startWater')}</span></button>`
-                : `<button class="btn-primary btn-brew-v13${isGhc ? ' is-ghc' : ''}" data-action="start-steam">${isGhc ? iconGhc() : iconPlay()}<span>${isGhc ? tr('机身启动蒸汽', 'Steam on Machine') : isStopped ? tr('重新打奶', 'Restart') : t(ui.lang, 'startSteam')}</span></button>`
-          }
-      </div>
+      ${renderProcessDock(state, isWater ? 'water' : 'steam')}
     </footer>
   </main>`;
 }
@@ -2797,6 +2772,7 @@ function renderHistoryPage(state) {
 
     <section class="content-col history-mid-v13">
       <div class="history-detail-head">
+        <button class="pill-btn sm history-reuse" data-action="brew-again" data-id="${esc(shot.id)}">${tr('复用配方', 'Use recipe')}</button>
         <div style="min-width:0;">
           <div class="eyebrow">${esc(shot.timestamp)} · ${shot.dose}g → ${shot.yield}g (1:${ratio}) · ${shot.duration}s</div>
           <h2 class="history-detail-title">${localize(shot.profileTitle)}</h2>
@@ -2841,10 +2817,7 @@ function renderHistoryPage(state) {
         </div>
       </div>
 
-      <div class="history-action-bar-v13">
-        <button class="btn-sec-v13" data-action="go" data-page="ready">← ${tr('返回待机', 'Home')}</button>
-        <button class="btn-primary btn-brew-v13" data-action="brew-again" data-id="${esc(shot.id)}">▶ ${t(ui.lang, 'brewAgain')}</button>
-      </div>
+
     </section>
 
     <aside class="taste-panel taste-panel-v13">
@@ -3921,7 +3894,13 @@ function render() {
     bindVisualGestures();
     const activeStageCard = root.querySelector('.stage-cards-grid .stage-card-v13.is-active');
     if (activeStageCard) {
-      activeStageCard.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      // Center the active stage horizontally without scrolling telemetry off screen.
+      const strip = activeStageCard.parentElement;
+      if (strip.scrollWidth > strip.clientWidth) {
+        const card = activeStageCard.getBoundingClientRect();
+        strip.scrollBy({ left: card.left - strip.getBoundingClientRect().left +
+          (card.width - strip.clientWidth) / 2, behavior: 'smooth' });
+      }
     }
   }
   // Mount Canvas Charts
@@ -4096,8 +4075,13 @@ document.addEventListener('click', async (ev) => {
     showToast(tr('机器空闲且配方已同步后才能切换', 'Wait for idle and workflow sync'));
     return;
   }
-  if (action === 'steam-tab' && ['steam','hotwater'].includes(bridge.state.machineState)) return;
-  if (action === 'go' || action === 'steam-tab') {
+  if (el.closest('.footer-unified-row') && el.dataset.mode) {
+    if (isActiveRunState(bridge.state.machineState) || bridge.state.starting || bridge.state.stopStatus) return;
+    if (el.getAttribute('aria-pressed') === 'true' && ui.page !== 'extract' && !bridge.state.stopped) return;
+  }
+  if (action === 'go' || action === 'open-water') {
+    ui.favMenuOpen = false;
+    ui.queueMenuOpen = false;
     bridge.state.stopped = null;
     ui.recapShot = null;
     ui.extractScrub = null;
@@ -4807,12 +4791,11 @@ document.addEventListener('click', async (ev) => {
     savePrefs();
     render();
   } else if (action === 'open-water') {
+    ui.extractFullscreen = false;
     ui.steamTab = 'water';
     ui.page = 'steam';
     render();
-  } else if (action === 'steam-tab') {
-    ui.steamTab = el.dataset.tab;
-    render();
+
   } else if (action === 'settings-tab') {
     ui.settingsTab = el.dataset.tab;
     autoLoadSettingsTab(ui.settingsTab);
@@ -5323,7 +5306,7 @@ document.addEventListener('click', async (ev) => {
       setTimeout(() => {
         ui.scanningScale = false;
         showToast(
-          ui.lang === 'zh' ? `蓝牙秤状态：${bridge.state.scaleName}` : `Scale: ${bridge.state.scaleName}`,
+          tr(`蓝牙秤状态：${bridge.state.scaleName}`, `Scale: ${bridge.state.scaleName}`),
         );
       }, 600);
     });
