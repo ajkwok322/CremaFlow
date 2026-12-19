@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.4.4';
+const APP_VERSION = '1.4.5';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -1824,8 +1824,45 @@ function renderProcessDock(state, mode) {
   </div>`;
 }
 
+let curveSession = null;
+
+function curveKey(profile) {
+  return JSON.stringify([bridge.mode, profile?.id, profile?.raw || profile?.steps]);
+}
+
+function profileCopy(d) {
+  const copy = { ...d.raw, title: d.title.trim() || 'Custom Profile',
+    target_weight: Number(d.target_weight), steps: d.steps };
+  delete copy.id;
+  delete copy.title_en;
+  delete copy.title_zh;
+  if (copy.translations) {
+    copy.translations = JSON.parse(JSON.stringify(copy.translations));
+    for (const entry of Object.values(copy.translations)) {
+      if (entry && typeof entry === 'object') delete entry.title;
+    }
+  }
+  return copy;
+}
+
+function endCurveEdit() {
+  curveSession = null;
+  ui.curveEditMode = false;
+}
+
+function savedProfilesKey() {
+  return 'cremaflow.savedProfiles.' + bridge.mode;
+}
+
+function savedProfileIds() {
+  try {
+    const ids = JSON.parse(localStorage.getItem(savedProfilesKey()));
+    return Array.isArray(ids) ? ids : [];
+  } catch { return []; }
+}
+
 function renderReadyPage(state) {
-  const profile = bridge.getActiveProfile();
+  const profile = curveSession?.draft || bridge.getActiveProfile();
   const base = ensureParamBaseline(state);
   const diffDose = base && Math.abs(state.dose - base.dose) >= 0.05;
   const diffYield = base && Math.abs(state.targetYield - base.targetYield) >= 0.05;
@@ -1889,13 +1926,20 @@ function renderReadyPage(state) {
 
         <div class="plan-curve-card">
           <div class="plan-curve-head">
+            ${curveSession ? `
+            <span class="plan-curve-note">${tr('草稿 · 未应用','Draft · Not applied')}</span>
+            <span class="plan-curve-legend">
+              <button class="curve-drag-toggle" data-action="curve-undo" ${curveSession.undo.length ? '' : 'disabled'}>${tr('撤销','Undo')}</button>
+              <button class="curve-drag-toggle is-active" data-action="pe-open" data-id="${esc(profile.id)}">${tr('另存 / 导出','Save / Export')}</button>
+              <button class="curve-drag-toggle" data-action="toggle-curve-edit">${tr('放弃','Discard')}</button>
+            </span>` : `
             <span class="plan-curve-note">${state.mode === 'demo' && profile.raw?.beverage_type === 'manual' ? tr('GHC 手动方案 · 离线无手柄输入', 'Manual GHC profile · Offline demo') : localize(profile.notes) || tr('虚线显示计划压力与流速', 'Dashes show planned pressure & flow')}</span>
             <span class="plan-curve-legend">
               <span><i class="ms-dot" style="background:var(--pressure)"></i>${tr('压力 bar', 'bar')}</span>
               <span><i class="ms-dot" style="background:var(--flow)"></i>${tr('流速 mL/s', 'mL/s')}</span>
               <span><i class="ms-dot" style="background:var(--weight)"></i>${tr('目标 g', 'g')}</span>
-              <button type="button" class="curve-drag-toggle ${ui.curveEditMode ? 'is-active' : ''}" data-action="toggle-curve-edit" ${ui.recipeLocked ? 'disabled' : ''}>${ui.curveEditMode ? tr('✓ 完成直调', '✓ Done') : tr('✎ 拖曲线', '✎ Drag')}</button>
-            </span>
+              <button type="button" class="curve-drag-toggle" data-action="toggle-curve-edit" ${ui.recipeLocked || !profile.steps?.length ? 'disabled' : ''}>${tr('✎ 拖曲线', '✎ Drag')}</button>
+            </span>` }
           </div>
           <div class="plan-curve-host" style="position:relative;">
             ${renderPlanProfileSVG(profile, ui.theme, ui.lang, state.targetYield, localize, ui.curveEditMode)}
@@ -2376,9 +2420,6 @@ function renderSteamPage(state) {
   const valStr = unknown ? '—' : (frame.mode === 'live' && isWater ? '≈' : '') + amount;
   const sw = reading(frame, frame.scaleWeight, true);
 
-  const preset = isWater
-    ? WATER_PRESETS.find(p => state.hotWaterTemp === p.temp && state.hotWaterVolume === p.volume)
-    : STEAM_PRESETS.find(p => state.steamTemp === p.temp && Math.abs(state.steamFlow - p.flow) < 0.05 && state.steamDuration === p.duration);
   return `
   <main class="main-stage main-stage-v13">
     <div class="stage-body-v13">
@@ -2411,7 +2452,6 @@ function renderSteamPage(state) {
             <h1 class="steam-title-v13">${isWater ? tr('热水', 'Hot Water') : tr('蒸汽打奶', 'Milk Steaming')}</h1>
             <div class="steam-sub-v13">${isWater ? t(ui.lang, 'hotWaterSub') : t(ui.lang, 'milkSub')}</div>
           </div>
-          <span class="process-preset">${preset ? tr(preset.zh, preset.en) : tr('自定义','Custom')}</span>
         </div>
 
         <div class="preset-cards-grid">
@@ -2557,13 +2597,14 @@ function profileGroup(profile) {
 
 function renderProfilesPage(state) {
   const q = toSimp(ui.profileQuery.trim()).toLowerCase();
+  const mine = new Set(savedProfileIds());
   const groups = [
-    ['all', tr('全部','All')], ['favorites', tr('常用','Favorites')],
+    ['all', tr('全部','All')], ['mine', tr('我的方案','My profiles')], ['favorites', tr('常用','Favorites')],
     ['espresso', tr('意式','Espresso')], ['filter', tr('手冲与过滤','Pour-over')],
     ['tea', tr('茶饮','Tea')], ['utility', tr('手动与维护','Manual & care')],
   ];
   const matches = (profile, group) => group === 'all' ||
-    (group === 'favorites' ? ui.favoriteSlots.includes(profile.id) : profileGroup(profile) === group);
+    (group === 'mine' ? mine.has(profile.id) : group === 'favorites' ? ui.favoriteSlots.includes(profile.id) : profileGroup(profile) === group);
   const group = ui.profileGroup || 'all';
   const list = bridge.profiles.filter((p) => {
     if (!matches(p, group)) return false;
@@ -3707,6 +3748,8 @@ document.addEventListener('keyup',()=>{if(hold?.id==='key') cancelHold()},true);
 document.addEventListener('focusout',e=>{if(hold?.el===e.target) cancelHold()},true);
 
 function render() {
+  if (curveSession && (ui.page !== 'ready' || ui.recipeLocked ||
+      curveSession.key !== curveKey(bridge.getActiveProfile()) || isActiveRunState(bridge.state.machineState))) endCurveEdit();
   cancelHold();
   if (pantry) syncBean();
   applyTheme();
@@ -4140,13 +4183,19 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
+  if (action === 'start-espresso' && curveSession?.undo.length) {
+    showToast(tr('请先另存并选择方案，或放弃草稿','Save and select the profile or discard the draft first'));
+    return;
+  }
   if (action === 'pe-open') {
     ev.stopPropagation();
     ui.profileDetailId = null;
-    const p = bridge.profiles.find((item) => item.id === el.dataset.id);
+    const fromStage = el.hasAttribute('data-stage-idx') && ui.page === 'ready';
+    const p = curveSession?.draft || (fromStage ? bridge.getActiveProfile()
+      : bridge.profiles.find((item) => item.id === el.dataset.id));
     if (!p) return;
     if (isActiveRunState(bridge.state.machineState)) return;
-    if (ui.profileEditorDraft?.sourceId === p.id) {
+    if (!curveSession && ui.profileEditorDraft?.sourceId === p.id) {
       ui.profileEditorOpen = true;
       render();
       return;
@@ -4159,8 +4208,8 @@ document.addEventListener('click', async (ev) => {
       steps: p.steps.map((s) => ({
         name: s.name?.en || s.name?.zh || 'Step',
         pump: s.pump || 'pressure',
-        pressure: s.pressure || 6,
-        flow: s.flow || 2,
+        pressure: s.pressure ?? 6,
+        flow: s.flow ?? 2,
         temperature: p.temp || 92,
         seconds: s.duration || 10,
       })),
@@ -4168,7 +4217,7 @@ document.addEventListener('click', async (ev) => {
     ui.profileEditorDraft = {
       sourceId: p.id,
       raw,
-      title: (raw.title || p.title.en || p.title.zh) + ' (Custom)',
+      title: (typeof raw.title === 'string' && raw.title || localize(p.title)) + ' (Custom)',
       target_weight: Number(raw.target_weight) > 0 ? Number(raw.target_weight) : p.yield || 36,
       steps: (raw.steps || []).map((s) => ({
         ...s,
@@ -4210,9 +4259,16 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
+  if (['pe-save','pe-export-json'].includes(action) && ui.profileEditorDraft) {
+    const target = Number(ui.profileEditorDraft.target_weight);
+    if (!(target >= 10 && target <= 500)) {
+      showToast(tr('目标液重应为 10–500 g','Target weight must be 10–500 g'));
+      return;
+    }
+  }
   if (action === 'pe-export-json' && ui.profileEditorDraft) {
     const d = ui.profileEditorDraft;
-    const out = { ...d.raw, title: d.title, target_weight: Number(d.target_weight) || 36, steps: d.steps };
+    const out = profileCopy(d);
     const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -4236,16 +4292,32 @@ document.addEventListener('click', async (ev) => {
         return;
       }
     }
-    const payload = { ...d.raw, id: undefined, title: d.title.trim() || 'Custom Profile', target_weight: Number(d.target_weight) || 36, steps: d.steps };
+    const payload = profileCopy(d);
     try {
-      await bridge.saveProfileCopy(payload, d.sourceId || null);
+      if (ui.savingProfile) return;
+      ui.savingProfile = true;
+      const key = savedProfilesKey();
+      const saved = await bridge.saveProfileCopy(payload, d.sourceId || null);
+      const savedId = saved?.id == null ? null : String(saved.id);
+      if (key !== savedProfilesKey()) return;
+      if (savedId) {
+        try { localStorage.setItem(key, JSON.stringify([...new Set([savedId, ...savedProfileIds()])])); } catch {}
+      }
+      if (ui.profileEditorDraft !== d || !ui.profileEditorOpen) return;
+      endCurveEdit();
       ui.profileEditorOpen = false;
       ui.profileEditorDraft = null;
-      showToast(tr('已另存为新方案', 'Saved as new profile'));
+      if (!isActiveRunState(bridge.state.machineState)) {
+        ui.assigningSlotIndex = null;
+        ui.profileGroup = savedProfileIds().includes(savedId) && bridge.profiles.some(p => p.id === savedId) ? 'mine' : 'all';
+        ui.profileQuery = '';
+        ui.page = 'profiles';
+      }
+      showToast(tr('已另存，点方案卡片应用', 'Saved. Tap a profile to apply'));
       render();
     } catch (err) {
       showToast(err?.message || tr('保存方案失败', 'Failed to save profile'));
-    }
+    } finally { ui.savingProfile = false; }
     return;
   }
   if (action === 'history-mode') {
@@ -5028,7 +5100,10 @@ document.addEventListener('click', async (ev) => {
       ui.page = 'ready';
       showToast(t(ui.lang, 'slotAssigned', idx + 1));
     } else {
-      bridge.selectProfile(el.dataset.id);
+      if (bridge.selectProfile(el.dataset.id) === false) {
+        showToast(tr('无法应用，请检查同步状态','Cannot apply. Check sync status'));
+        return;
+      }
       ui.page = 'ready';
       render();
     }
@@ -5186,7 +5261,15 @@ document.addEventListener('click', async (ev) => {
       showToast(tr('配方已锁定，请先点击顶栏 🔒 解锁', 'Recipe is locked. Tap 🔒 to unlock.'));
       return;
     }
-    ui.curveEditMode = !ui.curveEditMode;
+    if (curveSession) endCurveEdit();
+    else {
+      const source = bridge.getActiveProfile();
+      curveSession = { key: curveKey(source), draft: source, undo: [] };
+      ui.curveEditMode = true;
+    }
+    render();
+  } else if (action === 'curve-undo' && curveSession?.undo.length) {
+    curveSession.draft = curveSession.undo.pop();
     render();
   } else if (action === 'decent-cloud-login') {
     ui.decentCloudBusy = true;
@@ -5625,7 +5708,9 @@ function bindPlanCurveDrag() {
     const divG = ev.target.closest('[data-drag-divider]');
     if (!stepG && !divG) return;
     ev.preventDefault();
-    const profile = bridge.getActiveProfile();
+    const session = curveSession;
+    if (!session || !ev.isPrimary || ev.button !== 0) return;
+    const profile = JSON.parse(JSON.stringify(session.draft));
     if (!profile?.steps?.length) return;
     const rect = svg.getBoundingClientRect();
     const maxY = Number(svg.dataset.maxY) || 10;
@@ -5645,6 +5730,7 @@ function bindPlanCurveDrag() {
     const startDur = Math.max(1, Number(step.duration) || 1);
 
     const onMove = (me) => {
+      if (me.pointerId !== ev.pointerId || session !== curveSession) return;
       const tip = document.getElementById('plan-drag-tip');
       if (isValueDrag) {
         const relY = Math.max(0, Math.min(1, (me.clientY - rect.top - padT) / plotH));
@@ -5675,20 +5761,26 @@ function bindPlanCurveDrag() {
       }
     };
 
-    const onUp = () => {
+    const onUp = (event) => {
+      if (event.type !== 'blur' && event.pointerId !== ev.pointerId) return;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      const tip = document.getElementById('plan-drag-tip');
-      if (tip) tip.style.display = 'none';
-      if (profile.raw?.steps?.[stepIdx]) {
-        profile.raw.steps[stepIdx].pressure = step.pressure;
-        profile.raw.steps[stepIdx].flow = step.flow;
-        profile.raw.steps[stepIdx].seconds = step.duration;
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      if (session !== curveSession) return;
+      const field = isValueDrag ? (step.pump === 'flow' ? 'flow' : 'pressure') : 'duration';
+      if (event.type === 'pointerup' && step[field] !== session.draft.steps[stepIdx][field]) {
+        const raw = profile.raw?.steps?.[stepIdx];
+        if (raw) raw[isValueDrag ? field : 'seconds'] = step[field];
+        session.undo.push(session.draft);
+        if (session.undo.length > 30) session.undo.shift();
+        session.draft = profile;
       }
-      showToast(tr('已更新阶段曲线参数', 'Updated stage curve parameter'));
       render();
     };
 
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   });

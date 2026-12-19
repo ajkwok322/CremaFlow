@@ -215,6 +215,10 @@ function profileText(record, field, fallback = '', titleKey = '') {
 function matchProfile(profiles, profile) {
   if (!profile) return;
   const exact = profiles.find(item => item.id === profile.id);
+  // A merged workflow can retain the previous ID after replacing the curve.
+  // Never label the new stages with a different profile's name.
+  if (exact && ![profile.title.en, profile.title.zh].some(name =>
+    name && (name === exact.title.en || name === exact.title.zh))) return;
   if (exact || profile.hasProfileId) return exact;
   const matches = profiles.filter(item => item.title.en === profile.title.en);
   if (matches.length === 1) return matches[0];

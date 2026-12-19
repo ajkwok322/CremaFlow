@@ -6535,12 +6535,6 @@ html:lang(en) .subbar-v13 .subbar-bean {
 }
 
 /* Steam and water share the home dock. Status stays above the touch targets. */
-.process-preset {
-  color: var(--accent);
-  font-size: clamp(14px, 1.35vw, 19px);
-  font-weight: 600;
-  text-align: right;
-}
 .process-footer .process-status {
   display: flex;
   align-items: center;

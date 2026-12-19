@@ -589,3 +589,13 @@ test('5s and 7s flush changes need confirmation and readback before a separate s
     assert.equal(b.calls.length, 0);
   }
 });
+
+test('a merged workflow with a stale ID displays the new curve title', async () => {
+  const bridge = setup();
+  bridge.api = async () => [{ id: 'old', profile: { ...wf().profile, title: 'Original' } }];
+  await bridge.refreshProfiles();
+  bridge.applyWorkflow({ ...wf(), profile: { ...wf().profile, id: 'old', title: 'New copy' } });
+  assert.equal(bridge.getActiveProfile().title.en, 'New copy');
+  await bridge.refreshProfiles();
+  assert.equal(bridge.getActiveProfile().title.en, 'New copy');
+});
