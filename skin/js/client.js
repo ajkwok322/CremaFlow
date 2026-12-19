@@ -672,14 +672,17 @@ export class DecaidBridge {
     }
   }
   async syncMachine() {
-    const epoch = this.epoch,
-      revision = this.state.revision;
+    // History and recipe updates share the UI revision. Only a newer sync,
+    // a recipe edit, or a machine change should invalidate this read.
+    const epoch = this.epoch;
+    const request = {};
+    this.machineRead = this.workflowRead = request;
     const [info, wf, water] = await Promise.all(
       ['/machine/info', '/workflow', '/machine/waterLevels'].map((path) =>
         this.api('GET', path, undefined, 4000).catch(() => null),
       ),
     );
-    if (this.mode !== 'live' || epoch !== this.epoch) return;
+    if (this.mode !== 'live' || epoch !== this.epoch || this.machineRead !== request) return;
     const s = this.state;
     if (!info) s.ghcRequired = null;
     if (info) {
@@ -689,10 +692,11 @@ export class DecaidBridge {
     }
     if (Number.isFinite(water?.currentLevel)) s.waterLevel = water.currentLevel;
     if (Number.isFinite(water?.refillLevel)) s.waterRefillLevel = water.refillLevel;
-    if (wf && !this.writing && revision === s.revision) this.applyWorkflow(wf);
+    if (wf && !this.writing && !this.timer && this.workflowRead === request) this.applyWorkflow(wf);
     this.emit();
   }
   applyWorkflow(wf) {
+    this.workflowRead = null;
     const profile = normalizeLiveProfile(wf.profile);
     const s = this.state;
     if (!profile) {
@@ -1196,6 +1200,7 @@ export class DecaidBridge {
   queue(values, replace = false) {
     if (!this.idle || !this.state.workflowReady || this.command || this.state.stopStatus || this.state.starting)
       return false;
+    this.workflowRead = null;
     this.pending = { ...(replace ? {} : this.pending), ...values };
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
@@ -1213,6 +1218,7 @@ export class DecaidBridge {
       job = this.pending;
     this.pending = {};
     this.inflight = job;
+    this.workflowRead = null;
     this.writing = true;
 
     try {
@@ -1258,6 +1264,7 @@ export class DecaidBridge {
       }
     } finally {
       this.inflight = null;
+      this.workflowRead = null;
       this.writing = false;
       this.state.saving = !!Object.keys(this.pending).length;
       this.state.revision++;

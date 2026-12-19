@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.4.2';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -633,7 +633,7 @@ function showToast(msg) {
   setTimeout(() => {
     if (ui.toast === msg) {
       ui.toast = null;
-      render();
+      document.getElementById('app-toast')?.remove();
     }
   }, 1800);
 }
@@ -652,6 +652,8 @@ function initDefaultFavoriteSlots() {
   }
 }
 
+// Session-only measurements, never copy the planned yield or the empty cup weight.
+let lastYield = null;
 const bridge = new DecaidBridge(
   (state) => {
     if (state.profilesRevision !== prevProfilesRevision && !state.profilesLoading) {
@@ -691,7 +693,14 @@ const bridge = new DecaidBridge(
     const overlaysDismissed = isActiveRunState(state.machineState) ? dismissOverlaysForRun() : false;
     const modalDismissed = ui.confirmModal && isConfirmBlocked(state) && closeConfirmModal(false);
     syncLiveRecap(state);
+    if (lastYield?.mode !== state.mode) lastYield = null;
+    if (ui.recapShot && Number.isFinite(ui.recapShot.yield))
+      lastYield = { mode: state.mode, grams: ui.recapShot.yield };
     if (justStopped) {
+      if (state.stopped.kind === 'espresso') {
+        const grams = state.stopped.live?.weight;
+        lastYield = { mode: state.mode, grams: state.stopped.scaleStale ? null : grams };
+      }
       pendingAutoUploadSessionId = null;
       ui.recapShot = null;
       ui.extractScrub = null;
@@ -703,6 +712,7 @@ const bridge = new DecaidBridge(
       ui.recapShot = null;
       ui.extractScrub = null;
       ui.copilotTaste = null;
+      lastYield = null;
       ui.firstDropPlayed = false;
       ui.page = 'extract';
       render();
@@ -789,6 +799,7 @@ const bridge = new DecaidBridge(
           ui.page = 'ready';
         }
       }
+      lastYield = { mode: state.mode, grams: ui.recapShot?.yield ?? state.samples.at(-1)?.weight };
       render();
     } else if (stateChanged || modalDismissed || overlaysDismissed) {
       // Re-render once on actual machine state transitions (e.g. idle <-> steam)
@@ -1051,14 +1062,9 @@ function renderTopBar(state) {
           : ''
       }
       <button class="icon-btn" data-action="toggle-theme" title="${tr('切换主题', 'Switch Theme')}">${ui.theme === 'crema' ? `${iconMoon()}<span>${tr('鎏金', 'Night')}</span>` : `${iconSun()}<span>${tr('映杯', 'Day')}</span>`}</button>
-      <button class="icon-btn" data-action="toggle-lang">${ui.lang === 'zh' ? '繁體' : ui.lang === 'zh-TW' ? 'EN' : '简体'}</button>
-      ${
-        ui.page === 'ready'
-          ? `<button class="icon-btn quick-trigger-btn ${ui.quickPanelOpen ? 'active' : ''}" data-action="toggle-quick-panel" ${canOpenQuickPanel(state) ? '' : 'disabled'} title="${tr('快捷控制中心', 'Quick Control')}" aria-label="${tr('快捷控制中心', 'Quick Control')}" aria-expanded="${ui.quickPanelOpen ? 'true' : 'false'}">${iconSliders(20, 'var(--accent)')}<span class="quick-trigger-label quick-trigger-label-full">${tr('快捷控制', 'Quick Control')}</span><span class="quick-trigger-label quick-trigger-label-short">${tr('快捷', 'Quick')}</span></button>`
-          : ''
-      }
-      <button class="icon-btn square ${ui.page === 'settings' ? 'active' : ''}" data-action="go" data-page="settings" title="${t(ui.lang, 'settings')}" aria-label="${t(ui.lang, 'settings')}">${iconGear(17)}</button>
-      <button class="icon-btn square ${state.machineState === 'sleeping' ? 'active' : ''}" data-action="machine-sleep-toggle" title="${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake Machine') : tr('机器休眠', 'Sleep Machine')}" aria-label="${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake Machine') : tr('机器休眠', 'Sleep Machine')}">${iconPower()}</button>
+      <button class="icon-btn" data-action="toggle-lang">${ui.lang === 'zh' ? '简体' : ui.lang === 'zh-TW' ? '繁體' : 'EN'}</button>
+      <button class="icon-btn square ${ui.page === 'settings' ? 'active' : ''}" data-action="go" data-page="settings" title="${t(ui.lang, 'settings')}" aria-label="${t(ui.lang, 'settings')}">${iconGear(19)}${t(ui.lang, 'settings')}</button>
+      <button class="icon-btn square ${state.machineState === 'sleeping' ? 'active' : ''}" data-action="machine-sleep-toggle" data-power="${state.machineState==='sleeping'?'wake':'sleep'}"  title="${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake Machine') : tr('长按 0.8 秒休眠','Hold 0.8s to sleep')}" aria-label="${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake Machine') : tr('长按 0.8 秒休眠','Hold 0.8s to sleep')}">${iconPower()}${state.machineState==='sleeping'?tr('唤醒','Wake'):tr('休眠','Sleep')}</button>
     </div>
   </header>`;
 }
@@ -1158,7 +1164,7 @@ function renderSubBar(state) {
         !isRecap
           ? `<button type="button" class="subbar-chip subbar-bean ${batch && (batch.left < state.dose || (ui.beanLowStock > 0 && batch.left <= ui.beanLowStock)) ? 'is-low-bean' : ''}" data-beans="open" ${isBeanActionBlocked() ? 'disabled' : ''}>
               <span class="subbar-bean-dot"></span>
-              <span class="subbar-bean-name">${beanTitle}</span>
+              ${tr('豆仓','Beans')} <span class="subbar-bean-name">${beanTitle}</span>
               ${batch?.grind ? `<span class="subbar-muted">· ${tr('研磨', 'Grind')} ${esc(batch.grind)}</span>` : ''}
               ${batch && batch.left < state.dose ? `<span class="subbar-low-tag">${tr('余量不足', 'Low')}</span>` : ''}
             </button>
@@ -1175,7 +1181,7 @@ function renderSubBar(state) {
         ui.page === 'ready'
           ? (() => {
               const pinnedCount = ui.favoriteSlots.filter((id) => id && bridge.profiles.some((p) => p.id === id)).length;
-              return `<div class="fav-dropdown-wrap">
+              return `<button class="subbar-chip nav-entry" data-action="go" data-page="profiles"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>${tr('方案库','Profiles')}</button><div class="fav-dropdown-wrap">
                 <button type="button" class="subbar-chip ${ui.favMenuOpen ? 'is-active' : ''}" data-action="toggle-fav-menu">
                   ★ ${tr('常用方案', 'Presets')}${pinnedCount ? ` (${pinnedCount})` : ''} ▾
                 </button>
@@ -1209,6 +1215,11 @@ function renderSubBar(state) {
                 }
               </div>`;
             })()
+          : ''
+      }
+      ${
+        ui.page === 'ready'
+          ? `<button class="subbar-chip nav-entry ${ui.quickPanelOpen ? 'active' : ''}" data-action="toggle-quick-panel" ${canOpenQuickPanel(state) ? '' : 'disabled'} title="${tr('快捷控制中心', 'Quick Control')}" aria-label="${tr('快捷控制中心', 'Quick Control')}" aria-expanded="${ui.quickPanelOpen ? 'true' : 'false'}">${iconSliders(17, 'currentColor')}<span class="quick-trigger-label quick-trigger-label-full">${tr('快捷调节', 'Quick Control')}</span><span class="quick-trigger-label quick-trigger-label-short">${tr('快捷', 'Quick')}</span></button>`
           : ''
       }
       ${
@@ -1805,8 +1816,8 @@ function renderReadyPage(state) {
               <div class="visual-big-val">${est.seconds}<span>s</span></div>
             </div>
             <div class="visual-big-cell">
-              <div class="visual-big-label">${state.mode === 'demo' && profile.raw && !(Number(profile.raw.target_weight) > 0) ? tr('模拟液重', 'Demo yield') : tr('目标出液', 'Target yield')}</div>
-              <div class="visual-big-val is-accent">${state.targetYield.toFixed(1)}<span>g</span></div>
+              <div class="visual-big-label">${lastYield ? tr('上杯出液', 'Last yield') : tr('实际出液', 'Actual yield')}</div>
+              <div id="ready-yield" class="visual-big-val is-accent">${!lastYield ? '0.0' : Number.isFinite(lastYield.grams) ? Math.max(0, lastYield.grams).toFixed(1) : '—'}<span>g</span></div>
             </div>
           </div>
         </div>
@@ -1877,7 +1888,7 @@ function renderReadyPage(state) {
         <button class="util-link" data-action="open-water">${iconDockWater()}<span>${t(ui.lang, 'hotWater')}</span></button>
         <button class="util-link${isGhc ? ' is-ghc' : ''}" data-action="flush">${iconDockFlush()}<span>${isGhc ? tr('机身冲洗', 'Machine Flush') : t(ui.lang, 'flush')}</span></button>
         <button class="util-link util-tare-merged" data-action="tare" title="${t(ui.lang, 'tare')}">${iconDockTare()}<span>${t(ui.lang, 'tare')}</span><em id="dock-tare-val" class="dock-tare-badge tabular">${scaleReading === '—' ? '—' : `${scaleReading}g`}</em></button>
-        <button class="util-link" data-action="machine-sleep-toggle">${iconPower()}<span>${state.machineState === 'sleeping' ? tr('唤醒', 'Wake') : tr('休眠', 'Sleep')}</span></button>
+        <button class="util-link" data-action="machine-sleep-toggle" data-power="${state.machineState==='sleeping'?'wake':'sleep'}" >${iconPower()}<span>${state.machineState === 'sleeping' ? tr('唤醒', 'Wake') : tr('休眠', 'Sleep')}</span></button>
         <button class="btn-primary btn-brew-v13 ${state.mode === 'demo' ? 'is-demo' : 'is-live'}${isGhc ? ' is-ghc' : ''}" data-action="start-espresso" ${isGhcUnknown(state) ? 'disabled' : ''}>
           ${isGhc ? iconGhc() : iconPlay()}<span>${isGhcUnknown(state) ? tr('正在确认启动方式', 'Checking start mode') : state.mode === 'demo' ? t(ui.lang, 'demoBrew') : isGhc ? tr('机身启动萃取', 'Start on Machine') : t(ui.lang, 'startBrew')}</span>
         </button>
@@ -3012,7 +3023,7 @@ function renderSettingsPage(state) {
           <div class="hw-health-card">
             <span class="hw-dot ${state.connected || state.mode === 'demo' ? 'is-ok' : 'is-warn'}"></span>
             <div>
-              <div class="hw-h-label">DE1 主机</div>
+              <div class="hw-h-label">${tr('DE1 主机','DE1 Machine')}</div>
               <div class="hw-h-val">${state.mode === 'demo' ? tr('演示模式', 'Demo') : state.connected ? esc(state.machineName) : tr('未连接', 'Offline')}</div>
             </div>
           </div>
@@ -3044,7 +3055,7 @@ function renderSettingsPage(state) {
         <div class="theme-cards">
           <button class="theme-card ${ui.theme === 'crema' ? 'active' : ''}" data-action="set-theme" data-theme="crema">
             <div class="theme-preview-box crema">
-              <span style="font-family:Georgia,serif;font-size:15px;font-weight:700;">映杯</span>
+              <span style="font-family:Georgia,serif;font-size:15px;font-weight:700;">${tr('映杯','Crema')}</span>
               <span style="width:14px;height:14px;border-radius:50%;background:#c2593b;"></span>
             </div>
             <div style="font-size:14px;font-weight:600;color:var(--ink);">${t(ui.lang, 'themeCremaName')}</div>
@@ -3053,7 +3064,7 @@ function renderSettingsPage(state) {
 
           <button class="theme-card ${ui.theme === 'naked' ? 'active' : ''}" data-action="set-theme" data-theme="naked">
             <div class="theme-preview-box naked">
-              <span style="font-size:15px;font-weight:700;letter-spacing:0.08em;">鎏金</span>
+              <span style="font-size:15px;font-weight:700;letter-spacing:0.08em;">${tr('鎏金','Naked')}</span>
               <span style="width:14px;height:14px;border-radius:50%;background:#d8b982;"></span>
             </div>
             <div style="font-size:14px;font-weight:600;color:var(--ink);">${t(ui.lang, 'themeNakedName')}</div>
@@ -3216,7 +3227,7 @@ function renderSettingsPage(state) {
       <div class="settings-section" data-section="machine">
         <div class="eyebrow" style="margin-bottom:6px;">${tr('休眠与机器维护', 'SLEEP & MAINTENANCE')}</div>
         <div class="setting-row" style="flex-wrap:wrap;gap:8px;">
-          <button class="pill-btn sm" data-action="machine-sleep-toggle">${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake Machine') : tr('机器休眠', 'Sleep Machine')}</button>
+          <button class="pill-btn sm" data-action="machine-sleep-toggle" data-power="${state.machineState==='sleeping'?'wake':'sleep'}" >${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake Machine') : tr('长按 0.8 秒休眠','Hold 0.8s to sleep')}</button>
           <button class="pill-btn sm" data-action="machine-maint" data-maint="cleaning">${tr('清洁', 'Clean')}</button>
           <button class="pill-btn sm" data-action="machine-maint" data-maint="descaling">${tr('除垢', 'Descale')}</button>
           <button class="pill-btn sm" data-action="machine-maint" data-maint="steamRinse">${tr('蒸汽冲洗', 'Steam Rinse')}</button>
@@ -3496,7 +3507,7 @@ function renderQuickControlPanel(state) {
                   <div class="qp-item-title">${isOfflineDemo ? tr('离线演示模式', 'Offline Demo') : state.connected ? tr('主机已连接', 'Connected') : tr('未连接', 'Offline')}</div>
                   <div class="qp-item-sub tabular">${tr('实时水温', 'Live Temp')} ${esc(liveTempVal)}°C · ${isGhcUnknown(state) ? tr('正在确认启动方式', 'Checking start mode') : state.ghcRequired === true ? tr('GHC 按键启动', 'GHC Start') : tr('App 直启', 'App Direct')}</div>
                 </div>
-                <button type="button" class="qp-btn-ghost" data-action="machine-sleep-toggle">${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake') : tr('休眠', 'Sleep')}</button>
+                <button type="button" class="qp-btn-ghost" data-action="machine-sleep-toggle" data-power="${state.machineState==='sleeping'?'wake':'sleep'}" >${state.machineState === 'sleeping' ? tr('唤醒机器', 'Wake') : tr('休眠', 'Sleep')}</button>
               </div>
             </div>
           </section>
@@ -3661,7 +3672,55 @@ function renderQuickControlPanel(state) {
   </aside>`;
 }
 
+const powerSelector = '[data-action="machine-sleep-toggle"]';
+let wakePress = null;
+let hold = null, powerBusy = false, lastPower = -Infinity;
+function cancelHold() {
+  if (!hold) return;
+  clearTimeout(hold.timer);
+  hold.el.classList.remove('holding');
+  hold = null;
+}
+async function sendPower(wake) {
+  if (powerBusy || bridge.busy || (!wake && performance.now()-lastPower < 1000) ||
+      (wake ? bridge.state.machineState !== 'sleeping' : !bridge.idle)) return;
+  powerBusy = true;
+  lastPower = performance.now();
+  try {
+    if (await bridge.runMachineAction(wake ? 'wake' : 'sleeping'))
+      showToast(wake ? tr('已发送唤醒指令','Wake command sent') : tr('已发送休眠指令','Sleep command sent'));
+  } finally { powerBusy = false; }
+}
+function startHold(el,id) {
+  if (!el || el.disabled || el.dataset.power !== 'sleep' || !bridge.idle || bridge.busy || powerBusy) return;
+  el.classList.add('holding');
+  hold = {el,id,timer:setTimeout(()=>{
+    cancelHold();
+    if (el.isConnected && !document.hidden && el.dataset.power === 'sleep' && bridge.idle)
+      void sendPower(false);
+  },800)};
+}
+document.addEventListener('pointerdown',e=>{
+  cancelHold();
+  wakePress = e.isPrimary && e.button===0 ? e.target.closest('[data-power=wake]') : null;
+  if (e.isPrimary && e.button===0) startHold(e.target.closest(powerSelector),e.pointerId);
+},true);
+document.addEventListener('pointermove',e=>{
+  if (hold?.id===e.pointerId && !hold.el.contains(document.elementFromPoint(e.clientX,e.clientY))) cancelHold();
+},true);
+for(const type of ['pointerup','pointercancel','visibilitychange']) document.addEventListener(type,cancelHold,true);
+window.addEventListener('blur',cancelHold);
+document.addEventListener('contextmenu',e=>{if(e.target.closest(powerSelector)) e.preventDefault();});
+document.addEventListener('keydown',e=>{
+  if (e.key==='Escape') cancelHold();
+  if (e.repeat && e.target.closest(powerSelector)) { e.preventDefault(); return; }
+  if (!e.repeat && ['Enter',' '].includes(e.key) && !hold) startHold(e.target.closest(powerSelector),'key');
+},true);
+document.addEventListener('keyup',()=>{if(hold?.id==='key') cancelHold()},true);
+document.addEventListener('focusout',e=>{if(hold?.el===e.target) cancelHold()},true);
+
 function render() {
+  cancelHold();
   if (pantry) syncBean();
   applyTheme();
   const state = bridge.state;
@@ -3696,7 +3755,7 @@ function render() {
     ${renderUpdateBanner(state)}
     ${bodyHtml}
     <span id="aj-credit" class="aj-credit">AJ</span>
-    ${ui.toast ? `<div style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 22px;border-radius:999px;background:var(--accent);color:var(--accent-ink);font-size:13px;font-weight:600;box-shadow:var(--accent-shadow);z-index:99;">${esc(ui.toast)}</div>` : ''}
+    ${ui.toast ? `<div id="app-toast" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 22px;border-radius:999px;background:var(--accent);color:var(--accent-ink);font-size:13px;font-weight:600;box-shadow:var(--accent-shadow);z-index:99;">${esc(ui.toast)}</div>` : ''}
     ${ui.profileEditorOpen ? renderProfileEditorModal(ui.profileEditorDraft, esc, tr) : ''}
     ${renderProfileDetailModal(ui.profileDetailId)}
     ${renderShareCardModal(ui.shareCardModal, esc, tr)}
@@ -4799,18 +4858,12 @@ document.addEventListener('click', async (ev) => {
       showToast(tr('已还原全部参数', 'All parameters reverted'));
     }
   } else if (action === 'machine-sleep-toggle') {
-    const sleeping = bridge.state.machineState === 'sleeping';
-    const ok = await confirmDialog({
-      title: sleeping ? tr('确认唤醒咖啡机？', 'Wake Coffee Machine?') : tr('确认休眠咖啡机？', 'Sleep Coffee Machine?'),
-      body: sleeping
-        ? tr('确认后将发送唤醒指令，咖啡机将开始预热至待机状态。', 'Confirm to wake the machine and start heating to idle.')
-        : tr('确认后将发送休眠指令，咖啡机将停止加热并进入低功耗休眠。', 'Confirm to put the machine to sleep and stop heating.'),
-      okLabel: sleeping ? tr('确认唤醒', 'Wake') : tr('确认休眠', 'Sleep'),
-      allowAnyState: sleeping,
-    });
-    if (ok && (await bridge.runMachineAction(sleeping ? 'wake' : 'sleeping'))) {
-      showToast(sleeping ? tr('已发送唤醒指令', 'Wake command sent') : tr('已发送休眠指令', 'Sleep command sent'));
+    if (el.dataset.power === 'wake') {
+      const approved = wakePress === el || (ev.detail===0 && !ev.pointerType);
+      wakePress = null;
+      if (approved) await sendPower(true);
     }
+    else if (bridge.idle && performance.now()-lastPower>1000) showToast(tr('长按 0.8 秒休眠','Hold 0.8s to sleep'));
   } else if (action === 'machine-maint') {
     const kind = el.dataset.maint;
     const names = {

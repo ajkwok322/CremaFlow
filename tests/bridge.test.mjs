@@ -527,3 +527,40 @@ test('flush blocks duplicate clicks while awaiting confirm and aborts if epoch c
   assert.ok(!b.calls.some((c) => c[0] === 'POST'));
   assert.ok(!b.calls.some((c) => c[1] === '/machine/state/flush'));
 });
+
+test('history updates during initial sync must not discard a valid workflow', async () => {
+  const b = setup();
+  b.state.workflowReady = false;
+  b.workflow = null;
+  const sync = b.syncMachine();
+  b.state.revision++; // a parallel history response
+  await sync;
+  assert.equal(b.state.workflowReady, true);
+  assert.equal(b.state.targetYield, 36);
+});
+
+test('a delayed sync never replaces a newer recipe or a failed write', async () => {
+  const b = setup();
+  const first = b.syncMachine();
+  const newer = wf();
+  newer.context.targetYield = 42;
+  b.applyWorkflow(newer);
+  await first;
+  assert.equal(b.state.targetYield, 42);
+  const second = b.syncMachine();
+  b.api = async () => { throw Error('offline'); };
+  assert.ok(b.queue({ targetYield: 38 }));
+  await flush(b);
+  await second;
+  assert.equal(b.state.workflowReady, false);
+});
+
+test('only the most recent concurrent sync may set the profile', async () => {
+  const b = setup();
+  const first = b.syncMachine();
+  const newer = wf();
+  newer.context.targetYield = 41;
+  b.api = async (_, path) => path === '/workflow' ? newer : { GHC: false };
+  await Promise.all([first, b.syncMachine()]);
+  assert.equal(b.state.targetYield, 41);
+});
