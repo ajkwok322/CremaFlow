@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.5.14';
+const APP_VERSION = '1.5.15';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -990,7 +990,7 @@ function renderTopBar(state) {
 
   let badgeText = t(ui.lang, 'readyIdle');
   if (state.machineState === 'espresso') {
-    badgeText = `${t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length)} · ${localize(state.stageName)}`;
+    badgeText = `${t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length)} · ${stage15(state.stageName)}`;
   } else if (state.machineState === 'steam') {
     badgeText = t(ui.lang, 'steaming');
   } else if (state.machineState === 'hotwater') {
@@ -1007,10 +1007,9 @@ function renderTopBar(state) {
   else if (!active && state.machineState !== 'idle' && !isRecap) badgeText = esc(state.machineState);
   else if (isGhcUnknown(state) && !active && !state.stopped && !isRecap) badgeText = tr('正在确认启动方式', 'Checking start mode');
 
-  const showProfileDrop = ui.page === 'ready' || ui.page === 'extract';
 
   return `
-  <header class="topbar topbar-v13${ui.page === 'extract' ? ' on-extract' : ''}${showProfileDrop ? ' has-profile-drop' : ''}">
+  <header class="topbar topbar-v13${ui.page === 'extract' ? ' on-extract' : ''}">
     <div class="topbar-left">
       ${
         isSubPage
@@ -1021,14 +1020,6 @@ function renderTopBar(state) {
         ${ui.theme === 'crema' ? iconCup() : iconDrop()}
         <span class="brand-title">${brandLabel}</span>
       </div>
-      ${
-        showProfileDrop
-          ? `<button class="topbar-profile-btn" data-action="go" data-page="profiles" title="${t(ui.lang, 'profilesLink')}">
-              <span class="topbar-profile-name">${localize(profile.title)}</span>
-              <span class="topbar-caret">▾</span>
-            </button>`
-          : ''
-      }
       ${
         isRecap
           ? `<button class="topbar-recipe-pill tabular" data-action="go" data-page="ready" title="${tr('返回待机微调配方', 'Back to edit recipe')}">
@@ -1755,7 +1746,7 @@ function renderStageCardsHTML(profile, { mode = 'ready', activeStageIndex = -1, 
         const unit = isFlow ? 'mL/s' : 'bar';
         const { start, end } = ranges[i];
         const num = String(i + 1).padStart(2, '0');
-        const name = step.name ? localize(step.name) : `${tr('阶段', 'Stage')} ${i + 1}`;
+        const name = step.name ? stage15(step.name) : `${tr('阶段', 'Stage')} ${i + 1}`;
         const isActive = mode !== 'ready' && i === activeStageIndex;
         const deltaInfo = stageDeltas.find((d) => d.index === i);
         let subText = isFlow ? tr('控流', 'Flow') : tr('控压', 'Press');
@@ -1866,6 +1857,39 @@ function savedProfileIds() {
   } catch { return []; }
 }
 
+function planProfileTitle(profile, state) {
+  const name = localize(profile.title);
+  const label = tr('方案详情', 'Profile details');
+  const text = `<span class="plan-profile-name">${name}</span>`;
+  if (!profile.id || !bridge.profiles.some(p => p.id === profile.id)) {
+    return `<span class="plan-curve-note">${text}</span>`;
+  }
+  const service = state.mode === 'demo' && isServiceProfile(profile);
+  const notice = service ? tr('仅演示曲线，不计入咖啡历史', 'Trace only · excluded from shot history') : '';
+  return `<button type="button" class="cf-info" data-action="profile-detail" data-id="${esc(profile.id)}"
+    aria-label="${label} · ${name}" title="${label} · ${name}" aria-haspopup="dialog">
+    ${cfIcon('M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5M12 8h.01',19)}
+    <span class="plan-profile-caption">${text}${notice ? `<small>${notice}</small>` : ''}</span>
+  </button>`;
+}
+
+// A live shot must keep the stop key on screen, even when showing a long name.
+function cupProfile(profile, running = false) {
+  const name = localize(profile.title);
+  const action = running
+    ? 'data-action="show-profile-name" aria-expanded="false" aria-controls="profile-full"'
+    : 'data-action="go" data-page="profiles"';
+  const label = running ? tr('当前方案', 'Current profile') : t(ui.lang, 'profilesLink');
+  return `<div class="cup-profile-row">
+    <button type="button" class="cup-profile" ${action} aria-label="${label} · ${name}">
+      ${cfIcon('M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',17)}
+      <span class="cup-profile-name">${name}</span>
+      ${cfIcon(running ? 'M6 15l6-6 6 6' : 'M9 6l6 6-6 6',16)}
+    </button>
+    ${running ? `<div id="profile-full" class="cup-profile-full" hidden>${name}</div>` : ''}
+  </div>`;
+}
+
 function renderReadyPage(state) {
   const profile = curveSession?.draft || bridge.getActiveProfile();
   const base = ensureParamBaseline(state);
@@ -1938,7 +1962,7 @@ function renderReadyPage(state) {
               <button class="curve-drag-toggle is-active" data-action="pe-open" data-id="${esc(profile.id)}">${tr('另存 / 导出','Save / Export')}</button>
               <button class="curve-drag-toggle" data-action="toggle-curve-edit">${tr('放弃','Discard')}</button>
             </span>` : `
-            <span class="plan-curve-note">${state.mode === 'demo' && profile.raw?.beverage_type === 'manual' ? tr('GHC 手动方案 · 离线无手柄输入', 'Manual GHC profile · Offline demo') : localize(profile.notes) || tr('虚线显示计划压力与流速', 'Dashes show planned pressure & flow')}</span>
+            ${planProfileTitle(profile, state)}
             <span class="plan-curve-legend">
               <span><i class="ms-dot" style="background:var(--pressure)"></i>${tr('压力 bar', 'bar')}</span>
               <span><i class="ms-dot" style="background:var(--flow)"></i>${tr('流速 mL/s', 'mL/s')}</span>
@@ -2294,6 +2318,7 @@ function renderExtractPage(state) {
       <section class="visual-col visual-card-v13">
         <button type="button" class="visual-fs-btn" data-action="toggle-extract-fullscreen" title="${tr('点击切换大屏显示', 'Fullscreen view')}" aria-label="${tr('全屏显示', 'Fullscreen')}">⛶</button>
         <div class="visual-hero brew-hero is-zoomable" data-action="toggle-extract-fullscreen" title="${tr('点击切换大屏显示', 'Tap for fullscreen view')}"><canvas id="scene-canvas"></canvas></div>
+        ${cupProfile(profile, isBrewing)}
         <div id="visual-summary-box" class="visual-summary-strip ${isNearGoal ? 'is-near-goal' : ''}">
           <div id="m-ratio-line" class="visual-ratio-line tabular">${isNearGoal ? `✦ ${pct}% · ${tr('即将达成 · 准备移杯', 'Almost there · Prepare cup')}` : `${pct}% · ${tr('粉液比', 'Ratio')} 1 : ${actualRatio}`}</div>
           <div class="visual-big-pair tabular">
@@ -2387,7 +2412,7 @@ function renderExtractPage(state) {
           <div class="stages-head-v13">
             <span>
               <strong>${isRecap || isStopped ? tr('阶段复盘', 'Shot stages') : tr('萃取阶段', 'Stages')}</strong>
-              · <span id="extract-stage-label">${isRecap || isStopped ? tr('拖动上方曲线可逐帧回放', 'Drag chart to replay') : localize(state.stageName || profile.title)}</span>
+              · <span id="extract-stage-label">${isRecap || isStopped ? tr('拖动上方曲线可逐帧回放', 'Drag chart to replay') : stage15(state.stageName || profile.title)}</span>
               <span id="extract-scrub-pill" class="scrub-reset-pill" style="${scrubPt ? '' : 'display:none;'}">
                 <button type="button" data-action="reset-extract-scrub">${tr('回放中', 'Scrub')} <strong id="extract-scrub-t">${scrubPt ? scrubPt.t : ''}s</strong> · ${tr('重置', 'Reset')}</button>
               </span>
@@ -2499,14 +2524,15 @@ function updateExtractLiveDOM(state) {
     ui.firstDropPlayed = true;
     if (ui.chimeEnabled) playFirstDropTone();
   }
+  liveValues15(state);
   setHtml('extract-milestones', renderMilestoneBarHTML(milestones));
 
   const badge = document.querySelector('.status-badge');
   if (badge && !state.stale) {
-    badge.innerHTML = `<span class="dot pulse"></span><span class="status-text">${t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length)} · ${localize(state.stageName)}</span>`;
+    badge.innerHTML = `<span class="dot pulse"></span><span class="status-text">${t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length)} · ${stage15(state.stageName)}</span>`;
   }
   const activeStageIdx = Math.max(0, (state.stageIndex || 1) - 1); cfFollowStage(activeStageIdx);
-  setText('extract-stage-label', localize(state.stageName || profile.title));
+  setText('extract-stage-label', stage15(state.stageName || profile.title));
   setText('extract-stage-count', t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length));
   document.querySelectorAll('.stage-card-v13[data-stage-idx]').forEach((card) => {
     const idx = Number(card.dataset.stageIdx);
@@ -2536,7 +2562,7 @@ function updateExtractLiveDOM(state) {
       activeStageIndex: Math.max(0, (state.stageIndex || 1) - 1),
       firstDropT: milestones.firstDropT,
       firstDropLabel: milestones.firstDropT !== null ? `${tr('初滴', 'First drop')} ${milestones.firstDropT.toFixed(1)}s` : '',
-      localizeStep: localize,
+      localizeStep: stage15,
       showResistance: ui.showResistance,
     });
   }
@@ -2905,6 +2931,7 @@ function renderProfilesPage(state) {
       </div>
     </div>
 
+    <div class="library-current">${tr('当前方案','Current profile')} · <strong>${localize(bridge.getActiveProfile().title)}</strong></div>
     <div class="profile-grid">
       ${
         list.length
@@ -4242,7 +4269,7 @@ function render() {
         activeStageIndex: activeStageIdx,
         firstDropT: milestones.firstDropT,
         firstDropLabel: milestones.firstDropT !== null ? `${tr('初滴', 'First drop')} ${milestones.firstDropT.toFixed(1)}s` : '',
-        localizeStep: localize,
+        localizeStep: stage15,
         showResistance: ui.showResistance,
       });
     }
@@ -4303,6 +4330,14 @@ document.addEventListener('click', async (ev) => {
   if (!el) return;
   const action = el.dataset.action;
 
+  if (action === 'show-profile-name') {
+    const panel = document.getElementById('profile-full');
+    if (panel) {
+      panel.hidden = !panel.hidden;
+      el.setAttribute('aria-expanded', String(!panel.hidden));
+    }
+    return;
+  }
   if (reviewAction(action, el)) return;
   if (action === 'shot-analysis' || action === 'analysis-jump') return analysisAction(el);
   if (action === 'confirm-ok' || action === 'confirm-cancel') {
@@ -5975,34 +6010,12 @@ function refineWorkspace(s){
   document.body.dataset.page=ui.page;
   document.documentElement.lang=ui.lang==='zh'?'zh-Hans':ui.lang==='zh-TW'?'zh-Hant':'en';
   cfControls();
+  workspace15();
   cfStageNavigation();
-  cfPlaceStageNames();
   if(ui.page==='ready'){
     if(s.mode==='demo' && isServiceProfile(bridge.getActiveProfile())){
       const button=$('[data-action=start-espresso] span');
       if(button)button.textContent=tr('模拟运行方案','Simulate profile');
-      const status=$('.plan-curve-note');
-      if(status)status.textContent=tr('仅演示曲线，不计入咖啡历史','Trace only · excluded from shot history');
-    }
-    const note=$('.plan-curve-note'),p=bridge.getActiveProfile();
-    if(note&&!curveSession&&!isServiceProfile(p)&&bridge.profiles.some(x=>x.id===p.id)){
-      const btn=document.createElement('button');
-      btn.type='button';btn.className='cf-info';btn.dataset.action='profile-detail';btn.dataset.id=p.id;
-      btn.innerHTML=cfIcon('M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5M12 8h.01',19)+tr('方案详情','Profile details');
-      note.replaceWith(btn);
-    }
-    const name=$('.topbar-profile-name');
-    if(name&&ui.lang==='en'&&name.scrollHeight>name.clientHeight+1)
-      name.closest('.topbar-v13')?.classList.add('cf-wide-name');
-    const info=$('.cf-info')||$('.plan-curve-note');
-    if(info&&name&&(name.scrollHeight>name.clientHeight+1||name.scrollWidth>name.clientWidth+1)){
-      const full=document.createElement('span');
-      full.className='cf-profile-full';full.textContent=name.textContent;
-      if(info.matches('.cf-info')){
-        info.title=tr('方案详情','Profile details');
-        info.setAttribute('aria-label',info.title+' · '+full.textContent);
-        info.replaceChildren(info.firstElementChild,full);
-      }else info.prepend(full);
     }
     const summary=$('.subbar-status-meta');
     if(summary&&!summary.textContent.trim().includes(tr('余豆','Stock')))summary.remove();
@@ -6058,19 +6071,6 @@ function cfFixtureNote(shot){
   return row&&row[0]===shot.note ? tr(...row) : shot.note;
 }
 
-function cfPlaceStageNames(){
-  for(const host of document.querySelectorAll('.plan-curve-labels')){
-    const width=host.clientWidth;if(!width)continue;
-    const tags=[...host.querySelectorAll('.plan-stage-lbl')].map(el=>({el,x:el.offsetLeft,w:el.offsetWidth}));
-    let right=-10;
-    for(const {el,x,w} of tags){
-      let left=Math.max(right+7,x);
-      // A compact number may shift by a few px. Never place it over the next stage.
-      if(left-x>8||left+w>width-1)el.hidden=true;
-      else{el.style.marginLeft=(left-x)+'px';right=left+w}
-    }
-  }
-}
 function cfStageNavigation(){
   const strip=document.querySelector('.stage-cards-grid.is-scrollable');
   if(!strip || strip.scrollWidth<=strip.clientWidth+1)return;
@@ -6264,7 +6264,7 @@ function bindPlanCurveDrag() {
           tip.style.display = 'block';
           tip.style.left = `${Math.max(24, Math.min(rect.width - 110, me.clientX - rect.left - 44))}px`;
           tip.style.top = `${Math.max(4, me.clientY - rect.top - 34)}px`;
-          tip.textContent = `${localize(step.name)} · ${snapped.toFixed(1)} ${step.pump === 'flow' ? 'mL/s' : 'bar'}`;
+          tip.textContent = `${stage15(step.name)} · ${snapped.toFixed(1)} ${step.pump === 'flow' ? 'mL/s' : 'bar'}`;
         }
       } else {
         const dx = me.clientX - startX;
@@ -6274,11 +6274,13 @@ function bindPlanCurveDrag() {
           tip.style.display = 'block';
           tip.style.left = `${Math.max(24, Math.min(rect.width - 110, me.clientX - rect.left - 36))}px`;
           tip.style.top = `${Math.max(4, me.clientY - rect.top - 34)}px`;
-          tip.textContent = `${localize(step.name)} · ${step.duration}s`;
+          tip.textContent = `${stage15(step.name)} · ${step.duration}s`;
         }
       }
       const curSvg = host.querySelector('#plan-curve-svg');
       if (curSvg) {
+        const labels = curSvg.nextElementSibling;
+        if (labels?.matches('.plan-curve-labels')) labels.remove();
         curSvg.outerHTML = renderPlanProfileSVG(profile, ui.theme, ui.lang, bridge.state.targetYield, localize, true);
       }
     };
@@ -6374,7 +6376,7 @@ function renderProfileDetailModal(profileId) {
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
         <div>
           <div class="eyebrow">${esc(author)} · ${steps.length} ${tr('阶段', 'stages')}</div>
-          <h3 style="font-family:var(--font-display);font-size:20px;margin:3px 0 0;">${localize(p.title)}</h3>
+          <h3 style="font-family:var(--font-display);font-size:20px;margin:3px 0 0;overflow-wrap:anywhere;">${localize(p.title)}</h3>
         </div>
         <button class="pill-btn sm" data-action="profile-detail-close">${tr('关闭', 'Close')}</button>
       </div>
@@ -6407,4 +6409,62 @@ function renderProfileDetailModal(profileId) {
       </div>
     </div>
   </div>`;
+}
+
+// Display-only translations. Do not rename user profiles or change saved stage definitions.
+function stage15(value){
+  const original=localize(value);
+  if(ui.lang==='en')return original;
+  const labels={'compressing':'压实','dripping':'滴滤','extraction start':'开始萃取','soak':'浸润','ramp up':'升压','ramp down':'降压','bloom':'闷蒸','pause':'暂停','preheat':'预热','prewet':'预湿'};
+  const word=labels[original.trim().toLowerCase()];
+  return typeof word==='string'?tr(word,original):original;
+}
+function liveValues15(s){
+  for(const k of ['pressure','flow','weight']){
+    const output=document.getElementById('now-'+k);
+    if(output)output.textContent=reading(s,s.live[k],k==='weight');
+  }
+}
+function workspace15(){
+  const $=s=>document.querySelector(s);
+  const ready=$('.ready-col-v13'), running=$('.is-brewing-focus:not(.review14)');
+  const strip=$('.stage-timeline-v14');
+  if(ready){
+    const ratio=ready.querySelectorAll('.param-cell')[2];
+    const summary=$('.visual-big-pair');
+    ratio.classList.add('ratio15');
+    summary.firstElementChild.after(ratio);
+    for(const key of ready.querySelectorAll('.step-btn')){
+      key.setAttribute('aria-label',key.closest('.param-cell').querySelector('.param-label').firstChild.textContent+' '+key.textContent);
+    }
+    const title=ready.querySelector('.stages-head-v13 span');
+    title.replaceChildren(title.querySelector('strong'));
+  }
+  if(!running && !$('.extract-fullscreen'))ui.liveDetails15=false;
+  if(running){
+    running.classList.add('live15');
+    running.classList.toggle('details15',!!ui.liveDetails15);
+    const head=document.createElement('div');
+    head.className='legend14 live-key15';
+    head.innerHTML=`<div class="keys14">${[['pressure',tr('压力','Pressure'),'bar'],['flow',tr('进水','Inlet'),'mL/s'],['weight',tr('液重','Weight'),'g']].map(([k,l,u])=>`<span style="--key:var(--${k})">${l}<b id="now-${k}"></b><small>${u}</small></span>`).join('')}</div>
+      <button type="button" aria-pressed="${!!ui.liveDetails15}" data-detail15>${cfIcon('M3 6h18M3 12h18M3 18h18M9 4v4M15 10v4M7 16v4',17)}${ui.liveDetails15?tr('主要曲线','Main curves'):tr('全部曲线','All curves')}</button>`;
+    head.querySelector('button').onclick=()=>{ui.liveDetails15=!ui.liveDetails15;render()};
+    $('.tele-strip-6').before(head);
+    if(ui.liveDetails15){
+      head.querySelector('.keys14').replaceWith($('.tele-strip-6'));
+    }
+    liveValues15(bridge.state);
+  }
+  if((ready||running)&&strip){
+    const limit=innerWidth<960?3:4,n=strip.children.length;
+    strip.style.setProperty('--slots',Math.min(n,limit));
+    strip.classList.toggle('is-scrollable',n>limit);
+    for(const btn of strip.children){
+      const dur=btn.querySelector('.scard-dur'),val=btn.querySelector('.scard-val');
+      btn.classList.add('phase15');
+      btn.title=btn.textContent.trim().replace(/\s+/g,' ')+' · '+btn.title;
+      btn.querySelector('.scard-mid').prepend(dur);
+      val.setAttribute('aria-label',val.textContent);
+    }
+  }
 }

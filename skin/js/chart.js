@@ -113,7 +113,8 @@ export class TelemetryChart {
 
   draw(args) {
     this.lastDrawArgs = args;
-    if (this.canvas.closest('.review14')) return drawReview.call(this, args);
+    if (this.canvas.closest('.review14,.live15:not(.details15)')) return drawReview.call(this, args);
+    this.bounds=null;
     const {
       samples = [],
       ghostSamples = [],
@@ -487,7 +488,7 @@ export class TelemetryChart {
   }
 }
 
-// Frozen-shot renderer. The live graph, saved samples and history graph are unchanged.
+// Shared plot for frozen shots and primary live curves. History uses the original plot.
 function drawReview(args){
   const {samples=[],ghostSamples=[],profileSteps=[],showGhost,showResistance,theme,targetYield}=args;
   const all=this.canvas.closest('.all-traces')!==null;
@@ -521,6 +522,10 @@ function drawReview(args){
   const n=high<130?2:4;
   const nice=(v,step)=>Math.ceil(v/step)*step;
   const pMax=nice(Math.max(8,maxP),n),gMax=nice(Math.max(10,maxW+1),maxW<=60?5:20);
+  const live=this.canvas.closest('.live15');
+  if(live){
+    rawT=Math.max(rawT,profileSteps.reduce((t,p)=>t+Math.max(0,Number(p.duration)||0),0),1);
+  }
   const maxT=args.maxT=Math.max(.1,rawT);
   const x=t=>left+wide*t/maxT, y=v=>bottom-high*v/pMax, mass=v=>bottom-high*v/gMax;
   const temp=v=>bottom-high*(v-low)/(highTemp-low);
@@ -595,6 +600,13 @@ function drawReview(args){
   for(const [k,scale] of series){
     const secondary=k==='temp'||k==='cupFlow';
     plot(samples,pick(k,scale),color(k),secondary?1.55:Math.min(3,2+w/1400),[],secondary ? .8 : 1,k==='pressure');
+  }
+  if(live && samples.length){
+    const end=samples.at(-1);
+    for(const [k,scale] of series)if(Number.isFinite(end[k])){
+      ctx.beginPath();ctx.arc(x(end.t),scale(end[k]),3.4,0,2*Math.PI);
+      ctx.fillStyle=color(k);ctx.fill();
+    }
   }
   if(this.scrubT!==null&&samples.length){
     const pt=samples.reduce((a,b)=>Math.abs(a.t-this.scrubT)<=Math.abs(b.t-this.scrubT)?a:b);
@@ -675,8 +687,8 @@ export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 
 
   const gridCol = theme === 'naked' ? 'rgba(226,195,138,0.09)' : 'rgba(31,28,25,0.08)';
   const txtCol = theme === 'naked' ? '#8e8477' : '#7a7066';
-  const flowCol = theme === 'naked' ? '#6d95b8' : '#4f7494';
-  const pressCol = theme === 'naked' ? '#6ea892' : '#4d826c';
+  const flowCol = 'var(--flow)';
+  const pressCol = 'var(--pressure)';
   const accentCol = theme === 'naked' ? '#e2c38a' : '#c05436';
   const weightCol = theme === 'naked' ? 'rgba(226,195,138,0.52)' : 'rgba(192,84,54,0.46)';
   const bandA = theme === 'naked' ? 'rgba(255,255,255,0.018)' : 'rgba(31,28,25,0.018)';
@@ -704,21 +716,11 @@ export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 
   let segsSvg = '';
   let areaPath = `M ${padL.toFixed(1)} ${(padT + plotH).toFixed(1)}`;
   let dividersSvg = '';
-  let stageLabelsHtml = '';
+
   let handlesSvg = '';
   let prevX = padL;
   let prevY = yOf(0);
   let lastCol = pressCol;
-  let lastLabelRight = padL - 4;
-
-  const estTextW = (str) => {
-    let w = 0;
-    for (const ch of String(str || '')) {
-      w += ch.charCodeAt(0) > 127 ? 10.5 : 6.2;
-    }
-    return w;
-  };
-
   steps.forEach((step, idx) => {
     const dur = Math.max(0, Number(step.duration) || 0);
     const x1 = xOf(cursor);
@@ -741,41 +743,6 @@ export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 
           <text x="${x1.toFixed(1)}" y="${(padT + plotH / 2 + 3.5).toFixed(1)}" text-anchor="middle" fill="${accentCol}" font-size="9.5" font-weight="700">↔</text>
         </g>`;
       }
-    }
-
-    const rawName = localizeStep
-      ? localizeStep(step.name)
-      : String(step.name?.[lang] || step.name?.zh || step.name?.en || `Step ${idx + 1}`);
-    const num = String(idx + 1).padStart(2, '0');
-    const fullText = `${num} ${rawName}`.trim();
-    const fullW = estTextW(fullText);
-    const numW = 15;
-    let labelText = '';
-    let labelW = 0;
-    let labelX = x1 + 4;
-    let isCompactNum = false;
-
-    if (segW >= fullW + 8) {
-      labelText = fullText;
-      labelW = fullW;
-      labelX = x1 + 4;
-    } else if (segW >= numW) {
-      labelText = num;
-      labelW = numW;
-      labelX = x1 + Math.max(1, (segW - numW) / 2);
-      isCompactNum = true;
-    } else {
-      labelText = num;
-      labelW = numW;
-      labelX = x1 + 1;
-      isCompactNum = true;
-    }
-
-    if (labelText && labelX >= lastLabelRight + 3 && labelX + labelW <= W - padR + 4) {
-      const safeLabel = labelText.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-      const leftPct = ((labelX / W) * 100).toFixed(2);
-      stageLabelsHtml += `<span class="plan-stage-lbl${isCompactNum ? ' is-num-only tabular' : ''}" style="left:${leftPct}%;">${safeLabel}</span>`;
-      lastLabelRight = labelX + labelW;
     }
 
     const rampX = x1 + Math.min(segW * 0.22, 16);
@@ -808,15 +775,8 @@ export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 
     <circle cx="${prevX.toFixed(1)}" cy="${prevY.toFixed(1)}" r="3.4" fill="${lastCol}" />
     <circle cx="${yieldEndX.toFixed(1)}" cy="${yieldEndY.toFixed(1)}" r="2.8" fill="${accentCol}" />`;
 
-  let xTicksHtml = '';
-  const tickCount = 5;
-  for (let i = 0; i <= tickCount; i++) {
-    const tVal = +((totalDur / tickCount) * i).toFixed(1);
-    const leftPct = ((xOf(tVal) / W) * 100).toFixed(2);
-    xTicksHtml += `<span class="plan-axis-x tabular" style="left:${leftPct}%;">${cfAxisTime(tVal,totalDur)}</span>`;
-  }
-
-  return `<svg id="plan-curve-svg" viewBox="0 0 ${W} ${H}" data-total-dur="${totalDur}" data-max-y="${maxY}" class="plan-curve-svg ${editMode ? 'is-editing' : ''}" preserveAspectRatio="none">${bandsSvg}${gridSvg}${dividersSvg}${areaFill}${yieldCurve}${segsSvg}${endCursor}${handlesSvg}</svg><div class="plan-curve-labels" aria-hidden="true">${stageLabelsHtml}${yLabelsHtml}${xTicksHtml}</div>`;
+  const xTicksHtml=ticks15(totalDur,xOf,W);
+  return `<svg id="plan-curve-svg" viewBox="0 0 ${W} ${H}" data-total-dur="${totalDur}" data-max-y="${maxY}" class="plan-curve-svg ${editMode ? 'is-editing' : ''}" preserveAspectRatio="none">${bandsSvg}${gridSvg}${dividersSvg}${areaFill}${yieldCurve}${segsSvg}${endCursor}${handlesSvg}</svg><div class="plan-curve-labels" aria-hidden="true">${yLabelsHtml}${xTicksHtml}</div>`;
 }
 
 export function renderColoredThumbSVG(profile, theme) {
@@ -843,4 +803,13 @@ export function renderColoredThumbSVG(profile, theme) {
     prevY = top;
   }
   return `<svg viewBox="0 0 68 36" width="68" height="36"><g transform="translate(2 3)">${segs}</g></svg>`;
+}
+
+// Natural divisions; keep enough room for the exact duration, including fractional seconds.
+function ticks15(total,xOf,width){
+  const interval=[.1,.2,.5,1,2,5,10,15,20,30,60,90,120,180,300,600,900].find(v=>v>=total/6)||Math.ceil(total/5);
+  const ticks=[0];
+  for(let i=1;i*interval<total-interval*.78;i++)ticks.push(+(i*interval).toFixed(2));
+  ticks.push(total);
+  return ticks.map(t=>`<span class="plan-axis-x tabular" style="left:${100*xOf(t)/width}%">${cfAxisTime(+t.toFixed(2),total)}</span>`).join('');
 }
