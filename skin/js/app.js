@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.5.13';
+const APP_VERSION = '1.5.14';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -1162,7 +1162,7 @@ function renderSubBar(state) {
           ? (() => {
               const ghost = ui.pinnedGhost?.samples?.length ? ui.pinnedGhost.samples : state.ghostSamples;
               const score = ui.showGhost ? computeConsistencyScore(recapShot.samples, ghost) : null;
-              return `<span class="subbar-chip is-recap-tag">✓ ${tr('本杯复盘', 'Shot recap')} · ${Number(recapShot.yield || 0).toFixed(1)} g${score !== null ? ` · ${tr('一致性', 'Match')} ${score}%` : ''}</span>`;
+              return `<span class="subbar-chip is-recap-tag">✓ ${tr('本杯复盘', 'Shot recap')}${score !== null ? ` · ${tr('一致性', 'Match')} ${score}%` : ''}</span>`;
             })()
           : ''
       }
@@ -2062,6 +2062,125 @@ function analysisAction(el) {
     panel.querySelectorAll('[data-jump]').forEach(x=>x.setAttribute('aria-pressed',String(x===el)));
   }
   if (chart?.lastDrawArgs && chart.canvas?.isConnected) chart.draw(chart.lastDrawArgs);
+}
+
+// Reuse original actions and report values. Only rearrange a frozen shot.
+function arrangeReview(root,state){
+  const $=s=>root.querySelector(s);
+  const report=$('.extract-col-v13 > .shot-report');
+  if(!report){ui.allTraces=false;return}
+  const main=$('.is-extract-page'),left=$('.visual-col');
+  main.classList.add('review14');
+  main.classList.toggle('all-traces',!!ui.allTraces);
+  const details=$('#shot-analysis-details'),tab=$('[data-action=shot-analysis]');
+  const verdict=$('.shot-verdict'),actions=$('.recap-diag-actions'),advice=$('.copilot-strip-v13');
+  const done=state.stopped?.kind!=='espresso';
+  const shot=done?ui.recapShot:{dose:state.dose,yield:state.live.weight,duration:state.live.elapsed,samples:state.samples};
+  const ratio=cupRatio(shot);
+  const summary=$('#visual-summary-box');
+  const context=$('.shot-context');
+  const goal=done?shot.targetYield:state.targetYield;
+  const goalText=Number.isFinite(goal)&&!shot.simulatedGoal&&Math.abs(shot.yield-goal)>.05?
+    ' · '+tr('目标','Goal')+' '+reportValue(goal,1)+' g':'';
+  summary.innerHTML=`<div><span>${tr('萃取时长','Time')}</span><b>${reportValue(shot.duration,1)}<small>s</small></b></div>
+    <div><span>${tr('粉液比','Ratio')}</span><b>${esc(ratio||'—')}</b></div>
+    <div><span>${tr('实测出液','Yield')}</span><b>${reportValue(shot.yield,1)}<small>g</small></b></div>`;
+  const header=document.createElement('div');
+  header.className='verdict14';
+  header.append(verdict);
+  if(goalText)header.append(goalText);
+  details.prepend(header);
+  context.remove();
+  const tip=details.querySelector('p');
+  header.after(tip);
+  if(actions?.querySelector('button')){
+    const ratings=actions.querySelector('.recap-quick-rate');
+    if(ratings)ratings.insertAdjacentHTML('beforebegin','<span>'+tr('口味','Taste')+'</span>');
+    details.append(actions);
+    if(advice)details.append(advice);
+  }
+  tab.textContent=tr('本杯分析','Shot analysis');
+  tab.setAttribute('aria-pressed',String(!details.hidden));
+  const tabs=document.createElement('div');
+  tabs.className='tabs14';
+  tabs.innerHTML=`<button type="button" aria-pressed="${details.hidden}" data-action="show-cup">${tr('出杯画面','Cup view')}</button>`;
+  tabs.append(tab);
+  report.replaceChildren(tabs,details);
+  left.prepend(report);
+  left.classList.toggle('report-open',!details.hidden);
+  // Keep the fixed summary visible during scrubbing. Only the cursor values change.
+  const strip=$('.tele-strip-6');
+  const legend=document.createElement('div');
+  legend.className='legend14';
+  legend.innerHTML=`<div class="keys14">
+     ${[['pressure',tr('压力','Pressure'),'bar'],['flow',tr('进水','Inlet'),'mL/s'],['weight',tr('液重','Weight'),'g']].map(([key,label,unit])=>
+       `<span style="--key:var(--${key})">${label}<b id="rv-${key}"></b><small>${unit}</small></span>`).join('')}
+     </div>
+     <button data-action="traces14" aria-pressed="${!!ui.allTraces}">${cfIcon('M3 6h18M3 12h18M3 18h18M9 4v4M15 10v4M7 16v4',17)}
+     ${ui.allTraces?tr('主要曲线','Main curves'):tr('全部曲线','All curves')}</button>`;
+  strip.before(legend);
+  const milestones=$('#extract-milestones');
+  const scrub=$('#extract-scrub-pill');
+  const first=milestones.querySelector('.ms-left span');
+  const rest=milestones.querySelectorAll('.ms-left span:not(.ms-sep)');
+  const hint=document.createElement('span');
+  hint.className='hint14';
+  hint.textContent=tr('拖动查看读数','Drag for readings');
+  milestones.replaceChildren(first,rest[1],rest[2],hint,scrub);
+  if(ui.extractScrub)refreshReview(ui.extractScrub);
+  const stages=$('.stages-section-v13');
+  const grid=stages.querySelector('.stage-timeline-v14');
+  if(grid){
+    const limit=innerWidth<1000&&ui.lang==='en'?3:4;
+    const n=grid.children.length;
+    const shown=n>limit && innerWidth<930 ? (ui.lang==='en'?2:3) : Math.min(n,limit);
+    grid.style.setProperty('--shown',String(shown));
+    grid.classList.toggle('is-scrollable',n>shown);
+    for(const btn of grid.children){
+      btn.title=btn.textContent.trim().replace(/\s+/g,' ')+' · '+btn.title;
+    }
+  }
+  const head=stages.querySelector('.stages-head-v13');
+  head.replaceChildren();
+  // The first child remains the sentinel for the original stage paging controls.
+  head.append(document.createElement('span'));
+  if(done){
+    const status=$('.process-status');
+    const next=status.querySelector('[data-action=queue-next-step]');
+    if(next)status.replaceChildren(next);
+    else status.remove();
+  }
+}
+
+function refreshReview(pt){
+  const main=document.querySelector('.review14');
+  if(!main)return;
+  main.classList.add('scrubbing14');
+  for(const [k,n] of [['pressure',2],['flow',2],['weight',pt.weight>0&&pt.weight<1?2:1]]){
+    main.querySelector('#rv-'+k).textContent=reportValue(pt[k],n);
+  }
+  main.querySelectorAll('[data-jump]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.time)===pt.t)));
+}
+
+function reviewAction(action,el){
+  const main=el.closest('.review14');
+  if(!main)return false;
+  if(action==='traces14'){
+    ui.allTraces=!ui.allTraces;
+    render();
+    document.querySelector('[data-action=traces14]')?.focus({preventScroll:true});
+    return true;
+  }
+  if(action!=='show-cup'&&action!=='shot-analysis')return false;
+  const open=action==='shot-analysis', panel=main.querySelector('.shot-report');
+  ui.analysisKey=open?panel.dataset.key:null;
+  panel.querySelector('#shot-analysis-details').hidden=!open;
+  panel.closest('.visual-col').classList.toggle('report-open',open);
+  const tab=panel.querySelector('[data-action=shot-analysis]');
+  tab.setAttribute('aria-expanded',String(open));
+  tab.setAttribute('aria-pressed',String(open));
+  panel.querySelector('[data-action=show-cup]').setAttribute('aria-pressed',String(!open));
+  return true;
 }
 
 function renderExtractPage(state) {
@@ -3907,6 +4026,7 @@ function render() {
     }
   `;
 
+  arrangeReview(root, displayFrame(state));
   if (ui.analysisKey && root.querySelector('.shot-report')?.dataset.key !== ui.analysisKey) ui.analysisKey = null;
   if (searchSel && ui.page === 'profiles') {
     const nextSearch = document.getElementById('profile-search-input');
@@ -4040,7 +4160,7 @@ function render() {
       if (strip.scrollWidth > strip.clientWidth) {
         const card = activeStageCard.getBoundingClientRect();
         strip.scrollBy({ left: card.left - strip.getBoundingClientRect().left +
-          (card.width - strip.clientWidth) / 2, behavior: 'smooth' });
+          (card.width - strip.clientWidth) / 2, behavior: strip.closest('.review14') ? 'instant' : 'smooth' });
       }
     }
   }
@@ -4103,6 +4223,7 @@ function render() {
                 if (pillEl) pillEl.style.display = 'inline-flex';
                 document.querySelectorAll('.stage-tl-item').forEach((e,i)=>e.classList.toggle('is-active',i===matched?.index));
                 cfFollowStage(matched?.index);
+                refreshReview(nearest);
                 if (pillT) pillT.textContent = `${(Number(nearest.t) || 0).toFixed(1)}s`;
               },
             }
@@ -4182,6 +4303,7 @@ document.addEventListener('click', async (ev) => {
   if (!el) return;
   const action = el.dataset.action;
 
+  if (reviewAction(action, el)) return;
   if (action === 'shot-analysis' || action === 'analysis-jump') return analysisAction(el);
   if (action === 'confirm-ok' || action === 'confirm-cancel') {
     const modal = ui.confirmModal;

@@ -91,8 +91,8 @@ export class TelemetryChart {
         if (!this.lastDrawArgs) return;
         const rect = this.canvas.getBoundingClientRect();
         const x = ev.clientX - rect.left;
-        const padL = 62;
-        const padR = 40;
+        const padL = this.bounds?.left ?? 62;
+        const padR = this.bounds?.right ?? 40;
         const plotW = Math.max(10, rect.width - padL - padR);
         const ratio = Math.max(0, Math.min(1, (x - padL) / plotW));
         const maxT = this.lastDrawArgs.maxT || 30;
@@ -113,6 +113,7 @@ export class TelemetryChart {
 
   draw(args) {
     this.lastDrawArgs = args;
+    if (this.canvas.closest('.review14')) return drawReview.call(this, args);
     const {
       samples = [],
       ghostSamples = [],
@@ -484,6 +485,127 @@ export class TelemetryChart {
 
     ctx.restore();
   }
+}
+
+// Frozen-shot renderer. The live graph, saved samples and history graph are unchanged.
+function drawReview(args){
+  const {samples=[],ghostSamples=[],profileSteps=[],showGhost,showResistance,theme,targetYield}=args;
+  const all=this.canvas.closest('.all-traces')!==null;
+  const ctx=this.ctx, rect=this.canvas.getBoundingClientRect(), w=rect.width,h=rect.height;
+  if(w<100||h<70)return;
+  const dpr=cfRasterDensity(w,h);
+  const width=Math.round(w*dpr),height=Math.round(h*dpr);
+  if(this.canvas.width!==width||this.canvas.height!==height){
+    this.canvas.width=width;
+    this.canvas.height=height;
+  }
+  ctx.setTransform(this.canvas.width/w,0,0,this.canvas.height/h,0,0);
+  ctx.clearRect(0,0,w,h);
+  const css=getComputedStyle(this.canvas);
+  const col=k=>css.getPropertyValue('--'+k).trim();
+  const ghost=showGhost?ghostSamples:[];
+  const left=all?75:34,right=48,top=15,bottom=h-29;
+  this.bounds={left,right};
+  const wide=w-left-right,high=bottom-top;
+  let rawT=0,maxP=0,maxW=Number(targetYield)||0,low=80,highTemp=100;
+  for(const rows of [samples,ghost])for(const p of rows){
+    rawT=Math.max(rawT,p.t||0);
+    maxP=Math.max(maxP,p.pressure||0,rows===samples?p.flow||0:0,all&&rows===samples?p.cupFlow||0:0);
+    maxW=Math.max(maxW,p.weight||0);
+    if(all&&rows===samples&&Number.isFinite(p.temp)){
+      low=Math.min(low,Math.floor(p.temp/10)*10);
+      highTemp=Math.max(highTemp,Math.ceil(p.temp/10)*10);
+    }
+  }
+  if(all)for(const s of profileSteps)maxP=Math.max(maxP,Number(s.pump==='flow'?s.flow:s.pressure)||0);
+  const n=high<130?2:4;
+  const nice=(v,step)=>Math.ceil(v/step)*step;
+  const pMax=nice(Math.max(8,maxP),n),gMax=nice(Math.max(10,maxW+1),maxW<=60?5:20);
+  const maxT=args.maxT=Math.max(.1,rawT);
+  const x=t=>left+wide*t/maxT, y=v=>bottom-high*v/pMax, mass=v=>bottom-high*v/gMax;
+  const temp=v=>bottom-high*(v-low)/(highTemp-low);
+  const stroke=(x1,y1,x2,y2,c,width=1)=>{
+    ctx.strokeStyle=c;ctx.lineWidth=width;
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+  };
+  const font=h<200?12:w>820?15:13;
+  ctx.font='500 '+font+'px system-ui, sans-serif';
+  ctx.textBaseline='middle';
+  function label(t,a,b,align='center',c=col('ink-soft')){
+    ctx.textAlign=align;ctx.fillStyle=c;ctx.fillText(t,a,b);
+  }
+  for(let i=0;i<=n;i++){
+    const f=i/n,py=bottom-high*f;
+    stroke(left,py,w-right,py,col(i?'line':'line-strong'),.85);
+    label(pMax*f,left-10,py,'right');
+    label(+(gMax*f).toFixed(2)+'g',w-right+8,py,'left');
+    if(all)label(+(low+(highTemp-low)*f).toFixed(1)+'°',1,py,'left',col('temp'));
+  }
+  const approx=maxT/Math.max(2,Math.floor(wide/(maxT>=180?82:60)));
+  const step=[.1,.2,.5,1,2,5,10,15,20,30,60,90,120,180,300,600].find(i=>i>=approx)||nice(approx,300);
+  for(let k=0;k*step<maxT-.8*step;k++){
+    const t=+(k*step).toFixed(2);
+    label(cfAxisTime(t,maxT),x(t),h-9);
+  }
+  label(cfAxisTime(+maxT.toFixed(1),maxT),x(maxT),h-9);
+  ctx.save();
+  ctx.beginPath();ctx.rect(left-3,top-4,wide+6,high+8);ctx.clip();
+  ctx.lineCap='round';ctx.lineJoin='round';
+  function plot(rows,get,c,width,dash=[],alpha=1,shade=false){
+    ctx.save();ctx.setLineDash(dash);ctx.globalAlpha=alpha;
+    ctx.lineWidth=width;ctx.strokeStyle=c;ctx.beginPath();
+    let start=true,complete=true;
+    for(const p of rows){
+      const v=get(p);
+      if(!Number.isFinite(v)){start=true;complete=false;continue}
+      if(start)ctx.moveTo(x(p.t),v);else ctx.lineTo(x(p.t),v);
+      start=false;
+    }
+    ctx.stroke();
+    if(shade&&complete&&rows.length){
+      ctx.lineTo(x(rows.at(-1).t),bottom);ctx.lineTo(x(rows[0].t),bottom);ctx.closePath();
+      const grad=ctx.createLinearGradient(0,top,0,bottom);
+      grad.addColorStop(0,c);grad.addColorStop(1,'transparent');
+      ctx.fillStyle=grad;ctx.globalAlpha=.095;ctx.fill();
+    }
+    ctx.restore();
+  }
+  const pick=(prop,scale)=>p=>Number.isFinite(p[prop])?scale(p[prop]):NaN;
+  const series=[['pressure',y],['flow',y],['weight',mass]];
+  if(all){
+    series.unshift(['temp',temp],['cupFlow',y]);
+    let t=0;
+    ctx.save();ctx.setLineDash([5,5]);ctx.globalAlpha=.55;
+    for(const s of profileSteps){
+      if(t>=maxT)break;
+      const next=t+Math.max(0,Number(s.duration)||0),flow=s.pump==='flow';
+      const py=y(Number(flow?s.flow:s.pressure)||0);
+      stroke(x(t),py,x(Math.min(next,maxT)),py,col(flow?'flow':'ink-soft'),1.3);
+      t=next;
+    }
+    ctx.restore();
+  }
+  if(ghost.length){
+    for(const [name,scale] of [['pressure',y],['weight',mass]])
+      plot(ghost,pick(name,scale),col('ink-soft'),1.3,[4,5],.48);
+  }
+  if(showResistance)plot(samples,p=>p.pressure>.3?y(Math.min(pMax,2.2*p.pressure/Math.max(.45,p.flow)**2)):NaN,
+    theme==='naked'?'#c2a6ed':'#81569b',1.9,[6,4]);
+  const color=k=>col(k==='cupFlow'?'cup-flow':k);
+  for(const [k,scale] of series){
+    const secondary=k==='temp'||k==='cupFlow';
+    plot(samples,pick(k,scale),color(k),secondary?1.55:Math.min(3,2+w/1400),[],secondary ? .8 : 1,k==='pressure');
+  }
+  if(this.scrubT!==null&&samples.length){
+    const pt=samples.reduce((a,b)=>Math.abs(a.t-this.scrubT)<=Math.abs(b.t-this.scrubT)?a:b);
+    const sx=x(pt.t);
+    stroke(sx,top,sx,bottom,col('ink-soft'),1.1);
+    for(const [k,scale] of series)if(Number.isFinite(pt[k])){
+      ctx.beginPath();ctx.arc(sx,scale(pt[k]),3.9,0,2*Math.PI);
+      ctx.fillStyle=color(k);ctx.fill();ctx.strokeStyle=col('bg');ctx.lineWidth=1.5;ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 
 export function profilePath(profile, width, height) {
