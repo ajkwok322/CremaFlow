@@ -1,6 +1,6 @@
 {
   "name": "cremaflow-build",
-  "version": "1.5.15",
+  "version": "1.5.18",
   "private": true,
   "type": "module",
   "scripts": {

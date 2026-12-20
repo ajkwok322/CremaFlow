@@ -121,7 +121,7 @@ export class SceneAnimator {
 
     const rect = this.size || this.canvas.getBoundingClientRect();
     let w = Math.max(220, rect.width);
-    let h = Math.max(220, rect.height);
+    let h = Math.max(document.documentElement.dataset.glass?1:220,rect.height);
     const dpr=sceneDensity(w,h,data.scene);
 
     if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
@@ -146,10 +146,7 @@ export class SceneAnimator {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const vw = data.scene === 'brew' ? 440 : 400;
-    const scale = Math.min((w - this.bleed) / vw, h / (data.scene==="brew"?420:355));
-    const ox = (w + this.bleed - vw * scale) / 2;
-    const oy = (h - (data.scene==="brew"?420:355) * scale) / 2;
+    const {ox,oy,scale}=cupViewport(w,h,this.bleed,data);
     ctx.translate(ox, oy);
     ctx.scale(scale, scale);
 
@@ -1167,6 +1164,44 @@ function pitcherPlate(img, dark) {
   pitcherPlates[id] = base;
   return base;
 }
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const scheduleIdle = typeof window.requestIdleCallback === 'function'
+    ? (fn) => window.requestIdleCallback(fn, { timeout: 1500 })
+    : (fn) => window.setTimeout(fn, 60);
+
+  const warmPitcherPlate = (img, dark) => {
+    let queued = false;
+    const run = () => {
+      if (queued || pitcherPlates[+dark]) return;
+      if (!isLoaded(img) || !isLoaded(ASSETS.pitcherInk)) return;
+      queued = true;
+      scheduleIdle(() => {
+        if (!pitcherPlates[+dark] && isLoaded(img) && isLoaded(ASSETS.pitcherInk)) {
+          pitcherPlate(img, dark);
+        }
+      });
+    };
+    if (isLoaded(img) && isLoaded(ASSETS.pitcherInk)) {
+      run();
+    } else {
+      if (img && !isLoaded(img) && typeof img.addEventListener === 'function') {
+        img.addEventListener('load', run, { once: true });
+      }
+      if (ASSETS.pitcherInk && !isLoaded(ASSETS.pitcherInk) && typeof ASSETS.pitcherInk.addEventListener === 'function') {
+        ASSETS.pitcherInk.addEventListener('load', run, { once: true });
+      }
+    }
+  };
+
+  const darkFirst = document.documentElement?.dataset?.theme === 'naked';
+  const warmOrder = darkFirst
+    ? [[ASSETS.nakedPitcher, true], [ASSETS.cremaPitcher, false]]
+    : [[ASSETS.cremaPitcher, false], [ASSETS.nakedPitcher, true]];
+  for (const [img, dark] of warmOrder) {
+    warmPitcherPlate(img, dark);
+  }
+}
+
 const rodLayers = [];
 function steel(out, dark) {
   const id = +dark;
@@ -2843,4 +2878,15 @@ function glassLight(c,f,y,dark){
   c.beginPath();c.ellipse(198,162,62,12,0,.04,3.1);
   c.strokeStyle=dark?'#c3f1ff77':'#ffffffb3';c.lineWidth=1.15;c.stroke();
   c.restore();
+}
+
+// Match the drawable surface to the available space, including small landscape screens.
+// The model, stream, labels and ruler all use the same transform.
+function cupViewport(w,h,bleed,data){
+  const espresso = data.scene==='brew', glass=!!document.documentElement.dataset.glass;
+  const vw=espresso?440:400;
+  // Retain clearance for the gauge at y=393 and the top leader at y=40.
+  const vh=espresso?(glass?398:420):355;
+  const scale=Math.min((w-bleed)/vw,h/vh);
+  return {scale,ox:(w+bleed-vw*scale)/2,oy:(h-vh*scale)/2-(glass&&espresso?12*scale:0)};
 }

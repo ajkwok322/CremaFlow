@@ -1,6 +1,6 @@
 import { DecaidBridge, isServiceProfile } from './client.js';
 import { t, toTrad, toSimp } from './i18n.js';
-import { CHIME_TONES, playChime, playFirstDropTone, unlockAudio } from './chime.js';
+import { CHIME_TONES, playChime, playFirstDropTone, unlockAudio, scheduleAudioWarm } from './chime.js';
 import {
   renderBrightnessRow,
   renderWaterRefillRow,
@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.5.15';
+const APP_VERSION = '1.5.18';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -2525,6 +2525,7 @@ function updateExtractLiveDOM(state) {
     if (ui.chimeEnabled) playFirstDropTone();
   }
   liveValues15(state);
+  syncGlassProgress();
   setHtml('extract-milestones', renderMilestoneBarHTML(milestones));
 
   const badge = document.querySelector('.status-badge');
@@ -5841,7 +5842,70 @@ function autoLoadSettingsTab(tab) {
   }
 }
 
-document.addEventListener('pointerdown', () => unlockAudio(), { once: true, passive: true });
+// Reuse the original controls, IDs and live update paths.
+let lastSheet;
+
+function mountGlass() {
+  const glass = document.documentElement.dataset.glass;
+  if (!glass) return;
+
+  const live = document.querySelector('.live15');
+  if (live) {
+    const box = live.querySelector('#visual-summary-box');
+    const zone = live.querySelector('.footer-scale-zone');
+    if (box && zone && box.parentElement !== zone) {
+      zone.prepend(box);
+    }
+  }
+  syncGlassProgress();
+
+  const sheet = document.querySelector('.quick-panel,.profile-editor-modal,.confirm-overlay > div,.bean-dialog[open]');
+  const cls = sheet ? sheet.className : '';
+  if (
+    glass === 'C' &&
+    sheet &&
+    cls !== lastSheet &&
+    !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+    typeof sheet.animate === 'function'
+  ) {
+    sheet.animate(
+      [
+        { opacity: 0.55, scale: '.965' },
+        { scale: '1.004', offset: 0.78 },
+        { opacity: 1, scale: '1' }
+      ],
+      { duration: 225, easing: 'cubic-bezier(.2,.68,.22,1)' }
+    );
+  }
+  lastSheet = cls;
+}
+document.addEventListener('pointerdown',ev=>{
+  if(document.documentElement.dataset.glass!=='C'||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const button=ev.target.closest('.footer-unified-row button:enabled,.step-btn:enabled,.qp-tab,.subbar-chip:enabled,.icon-btn:enabled');
+  if(!button||button.dataset.action==='stop')return;
+  const r=button.getBoundingClientRect();
+  button.style.setProperty('--press-x',((ev.clientX-r.left)/r.width*100)+'%');
+  button.style.setProperty('--press-y',((ev.clientY-r.top)/r.height*100)+'%');
+  button.animate([{scale:'1'},{scale:'.967',offset:.29},{scale:'1.014',offset:.74},{scale:'1'}],{duration:255,easing:'ease-out'});
+},{passive:true,capture:true});
+
+function syncGlassProgress(){
+  const bar=document.getElementById('m-weight-bar');
+  const meta=bar?.closest('.live15 .footer-scale-zone')?.querySelector('.footer-progress-meta');
+  if(meta&&document.documentElement.dataset.glass){
+    const next=Math.round(parseFloat(bar.style.width))+'%';
+    if(meta.dataset.progress!==next)meta.dataset.progress=next;
+  }
+}
+
+const isChimeEnabled = () => ui.chimeEnabled;
+scheduleAudioWarm(isChimeEnabled);
+const handleAudioUnlock = () => {
+  if (isChimeEnabled()) unlockAudio(isChimeEnabled);
+};
+window.addEventListener('pointerdown', handleAudioUnlock, { passive: true });
+window.addEventListener('click', handleAudioUnlock, { passive: true });
+window.addEventListener('keydown', handleAudioUnlock, { passive: true });
 
 applyTheme();
 setupBeans();
@@ -5876,6 +5940,7 @@ function processReadout(s,water,amount,target,unknown) {
 }
 function enhancePage(s){
   refineWorkspace(s);
+  mountGlass();
   const el=document.querySelector('.steam-col-v13');
   const busy=['steam','hotwater'].includes(s.machineState);
   document.body.classList.toggle('cf-process',!!el);

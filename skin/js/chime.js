@@ -11,26 +11,80 @@ export const CHIME_TONES = [
   { id: 'voice3', zh: '语音 3 · Your coffee is ready', en: 'Voice 3 · Your coffee is ready', file: './assets/voice_ready_3.mp3' },
 ];
 
-let audioCtx = null;
 let currentVoice = null;
-let audioUnlocked = false;
+let audioCtx = null;
+let warmScheduled = false;
+let warmEnabled = () => true;
+let resumeInTick = false;
 
-export function unlockAudio() {
-  if (audioUnlocked) return;
-  audioUnlocked = true;
+export function prepareAudio() {
+  if (typeof window === 'undefined') return false;
+  if (audioCtx && audioCtx.state !== 'closed') return true;
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtor) return false;
   try {
-    const ctx = getContext();
-    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-  } catch {}
+    audioCtx = new AudioCtor();
+    return true;
+  } catch {
+    audioCtx = null;
+    return false;
+  }
+}
+
+export function scheduleAudioWarm(enabled = () => true) {
+  if (typeof window === 'undefined') return;
+  if (audioCtx && audioCtx.state !== 'closed') return;
+  warmEnabled = typeof enabled === 'function' ? enabled : () => true;
+  if (warmScheduled) return;
+  warmScheduled = true;
+
+  const runWarm = () => {
+    warmScheduled = false;
+    if (!warmEnabled()) return;
+    prepareAudio();
+  };
+
+  const scheduleIdle = () => {
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(runWarm, { timeout: 1000 });
+    } else {
+      setTimeout(runWarm, 0);
+    }
+  };
+
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(scheduleIdle);
+  } else {
+    scheduleIdle();
+  }
+}
+
+export function unlockAudio(enabled = () => true) {
+  if (typeof window === 'undefined') return false;
+  if (!audioCtx || audioCtx.state === 'closed') {
+    scheduleAudioWarm(enabled);
+    return false;
+  }
+  if (audioCtx.state === 'running') return true;
+  if (!resumeInTick && typeof audioCtx.resume === 'function') {
+    resumeInTick = true;
+    Promise.resolve().then(() => {
+      resumeInTick = false;
+    });
+    try {
+      Promise.resolve(audioCtx.resume()).catch(() => {});
+    } catch {}
+  }
+  return audioCtx.state === 'running';
 }
 
 function getContext() {
   if (typeof window === 'undefined') return null;
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!Ctx) return null;
-  if (!audioCtx) audioCtx = new Ctx();
-  if (audioCtx.state === 'suspended') {
-    audioCtx.resume().catch(() => {});
+  if (!audioCtx || audioCtx.state === 'closed') {
+    if (!prepareAudio()) return null;
+  }
+  if (audioCtx.state !== 'running') {
+    unlockAudio();
   }
   return audioCtx;
 }
