@@ -2,13 +2,17 @@
 
 **为 Decent Espresso 的 Decaid 平板设计的横屏咖啡工作台。** 从选豆、调整方案到萃取复盘，CremaFlow 把同一杯咖啡的准备、制作和记录连在一起。支持简体中文、繁體中文和 English，无需登录即可使用本地功能。
 
-[下载 v1.5.18 安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.5.18/cremaflow-1.5.18.zip) · [安装与更新](#安装与更新) · [功能入口](docs/入口速查.md) · [回归记录](docs/回归记录-v1.5.18.md) · [发布说明](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.5.18)
+[下载 v1.6.0 安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.6.0/cremaflow-1.6.0.zip) · [安装与更新](#安装与更新) · [功能入口](docs/入口速查.md) · [回归记录](docs/回归记录-v1.6.0.md) · [发布说明](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.6.0)
 
-## v1.5.18 · 首次操作与萃取画面
+## v1.6.0 · 全屏萃取与快捷调节
 
-开启提示音时，页面在浏览器空闲时准备音频，避免第一次点按模式键时同步创建设备。关闭提示音后，普通操作不会初始化音频。可在「快捷调节 → 常用」试听五种合成音和三段语音。
+**点萃取中的杯子放大画面。** 液柱和杯子沿屏幕中线排列。左上角显示方案和咖啡豆，底部集中显示配方、时间、重量、压力、进水流速、杯流和水温。点「退出大屏」或右上角的关闭键可回到曲线页，萃取仍会继续。要结束萃取，请点右下角的「停止」。
 
-日夜主题的萃取、蒸汽和热水共用纯色底板。玻璃滑块跟随所选模式，快捷面板在支持的浏览器上显示局部背景折射。萃取画面放大，计时、出液量、粉液比和进度集中到底部，右侧曲线保留独立查看空间。
+![全屏萃取中的液柱、杯子和底部数据栏](docs/images/v1.6.0/fullscreen.png)
+
+**待机时，点第二栏的「快捷调节」。** 面板正文使用不透明底色，后方的数字与曲线不会透进来。支持折射效果的浏览器仍在边缘显示玻璃效果。日间和夜间都可以切换常用、设备和更多三个分页。
+
+![快捷控制中心的配方、主题、语言和提示音调节](docs/images/v1.6.0/quick.png)
 
 ## 从选方案到复盘
 
@@ -23,19 +27,19 @@
 - **继续做下一杯**　底栏保留六个常用按键。出品单里有拿铁或美式时，点「下一步」可以带入打奶或热水预设。
 - **查看以前的记录**　打开「历史记录 → 萃取」，选一杯后展开「本杯分析」。历史页仍支持对比两杯。
 
-以下九张图来自 v1.5.18 正式安装包的离线演示。点击可查看原图。
+本页十一张图均来自 v1.6.0 正式安装包的离线演示。点击可查看原图。
 
-![待机页的自适应 v3 方案入口、计划曲线与分段参数](docs/images/v1.5.18/ready.png)
+![待机页的自适应 v3 方案入口、计划曲线与分段参数](docs/images/v1.6.0/ready.png)
 
 | 出杯画面与主要曲线 | 本杯分析与初滴定位 |
 | --- | --- |
-| ![出杯结果与主要曲线](docs/images/v1.5.18/recap.png) | ![切换左侧分析并定位初滴](docs/images/v1.5.18/analysis.png) |
+| ![出杯结果与主要曲线](docs/images/v1.6.0/recap.png) | ![切换左侧分析并定位初滴](docs/images/v1.6.0/analysis.png) |
 | **复盘时展开全部曲线** | **在历史记录中回看初滴** |
-| ![全部曲线和目标偏差](docs/images/v1.5.18/curves.png) | ![历史记录与初滴定位](docs/images/v1.5.18/history.png) |
+| ![全部曲线和目标偏差](docs/images/v1.6.0/curves.png) | ![历史记录与初滴定位](docs/images/v1.6.0/history.png) |
 | **映杯 · 日间萃取** | **鎏金 · 夜间萃取** |
-| ![日间液柱与实时曲线](docs/images/v1.5.18/brew.png) | ![夜间液柱与实时曲线](docs/images/v1.5.18/night.png) |
+| ![日间液柱与实时曲线](docs/images/v1.6.0/brew.png) | ![夜间液柱与实时曲线](docs/images/v1.6.0/night.png) |
 | **蒸汽打奶** | **定量热水** |
-| ![蒸汽打奶进度](docs/images/v1.5.18/steam.png) | ![热水目标与剩余量](docs/images/v1.5.18/water.png) |
+| ![蒸汽打奶进度](docs/images/v1.6.0/steam.png) | ![热水目标与剩余量](docs/images/v1.6.0/water.png) |
 
 ## 从选豆到复盘
 
@@ -55,7 +59,7 @@
 
 分享方案请导出 JSON，上传实际出品请到历史记录选择对应的一杯。
 
-**验证范围**　93 项自动化测试通过。桌面 Chrome 加载安装包完成两轮全量回归，94 个内置方案各跑四次，共 972 次复盘曲线取样、1,296 次初滴与峰值定位、1,824 组页面检查。真机控制、平板触摸响应和真实云端上传仍需实机验证。[方法与完整结果](docs/回归记录-v1.5.18.md)
+**验证范围**　93 项自动化测试通过。桌面 Chrome 加载安装包完成两轮全量回归，94 个内置方案各跑四次，共 972 次复盘曲线取样、1,296 次初滴与峰值定位、1,824 组页面检查。真机控制、平板触摸响应和真实云端上传仍需实机验证。[方法与完整结果](docs/回归记录-v1.6.0.md)
 
 ## 操作提示
 
@@ -70,11 +74,11 @@
 ## 安装与更新
 
 1. 在 Decaid 的 **Skins → ⚙ → Install skin → GitHub Release** 中填写仓库名 `ajkwok322/CremaFlow`。Asset 留空，选择安装。
-2. 也可以下载 [cremaflow-1.5.18.zip](https://github.com/ajkwok322/CremaFlow/releases/download/v1.5.18/cremaflow-1.5.18.zip)，在 **ZIP file** 中直接导入，保留压缩格式。源码归档用于开发，请勿作为皮肤导入。
+2. 也可以下载 [cremaflow-1.6.0.zip](https://github.com/ajkwok322/CremaFlow/releases/download/v1.6.0/cremaflow-1.6.0.zip)，在 **ZIP file** 中直接导入，保留压缩格式。源码归档用于开发，请勿作为皮肤导入。
 3. 启用 **映杯 · 鎏金**。首次使用建议先在设置的「演示与关于」中试用。实机启动取决于 Decaid 和机身按键配置，启动方式未知时不会下发启动命令。
 4. 升级前可从设置导出工作台快照。演示方案副本存放在当前浏览器本地，清除数据或迁移设备前请另行导出重要方案。
 
-如需回退，在 **ZIP file** 中导入 [v1.5.15 安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.5.15/cremaflow-1.5.15.zip)。[v1.5.15 截图与说明](https://github.com/ajkwok322/CremaFlow/tree/v1.5.15) 和 [回归记录](docs/回归记录-v1.5.15.md) 已保留。
+如需回退，在 **ZIP file** 中导入 [v1.5.18 安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.5.18/cremaflow-1.5.18.zip)。[v1.5.18 截图与说明](https://github.com/ajkwok322/CremaFlow/tree/v1.5.18) 和 [回归记录](docs/回归记录-v1.5.18.md) 已保留。
 
 更早的版本也可下载 [v1.4.5 原安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.4.5/cremaflow-1.4.5.zip)。[旧版截图与说明](https://github.com/ajkwok322/CremaFlow/tree/v1.4.5) 和 [旧版测试记录](docs/回归记录-v1.4.5.md) 仍可查看。
 
@@ -82,6 +86,7 @@
 
 | Git 标签 | 皮肤版本 | 安装包 | 主要变化 |
 | --- | --- | --- | --- |
+| [v1.6.0](https://github.com/ajkwok322/CremaFlow/tree/v1.6.0) | 1.6.0 | cremaflow-1.6.0.zip | 全屏液柱居中、底部实时参数栏、快捷面板正文遮挡 |
 | [v1.5.18](https://github.com/ajkwok322/CremaFlow/tree/v1.5.18) | 1.5.18 | cremaflow-1.5.18.zip | 提示音空闲预备、玻璃滑块、放大萃取动画和底部读数 |
 | [v1.5.15](https://github.com/ajkwok322/CremaFlow/tree/v1.5.15) | 1.5.15 | cremaflow-1.5.15.zip | 方案名直达详情、待机大曲线、实时曲线切换、短屏适配 |
 | [v1.5.14](https://github.com/ajkwok322/CremaFlow/tree/v1.5.14) | 1.5.14 | cremaflow-1.5.14.zip | 左侧切换出杯和分析、主要与全部曲线、短屏阶段回放 |
@@ -94,20 +99,20 @@
 | [v1.4.0](https://github.com/ajkwok322/CremaFlow/tree/v1.4.0) | 1.4.0 | cremaflow-1.4.0.zip | E2 快捷面板、配方锁持久化、演示方案与设备状态、外部启动时收起弹窗、当前杯记录匹配、OAuth2 |
 | [v1.3.3](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.3.3) | 1.3.3 | cremaflow-1.3.3.zip | 历史发行版，采用旧登录流程 |
 
-自 v1.4.0 起，标签中的 `skin/` 文件原样放在安装包根目录，另含仓库的 `LICENSE`。没有混淆、压缩改写或代码合并。源码附件 `CremaFlow-1.5.18-source.tar.gz` 还包括构建脚本、测试和独立部署的回调页。
+自 v1.4.0 起，标签中的 `skin/` 文件原样放在安装包根目录，另含仓库的 `LICENSE`。没有混淆、压缩改写或代码合并。源码附件 `CremaFlow-1.6.0-source.tar.gz` 还包括构建脚本、测试和独立部署的回调页。
 
 ## 本地构建与验证
 
 使用 Node.js 22.16+、npm、Info-ZIP 的 zip 和 unzip。在 macOS 或 Linux 上运行以下命令。
 
 ```sh
-git clone --branch v1.5.18 --depth 1 https://github.com/ajkwok322/CremaFlow.git
+git clone --branch v1.6.0 --depth 1 https://github.com/ajkwok322/CremaFlow.git
 cd CremaFlow
 npm ci
 npm test
 npm run build
 cd dist
-shasum -a 256 -c cremaflow-1.5.18.zip.sha256
+shasum -a 256 -c cremaflow-1.6.0.zip.sha256
 ```
 
 构建脚本检查版本和资源引用，并把压缩包中的每个文件与源码逐字节比较。核对下载文件时，将安装包及其同名 .sha256 放在同一目录执行最后一行。测试使用模拟数据，不能代替真机验收。

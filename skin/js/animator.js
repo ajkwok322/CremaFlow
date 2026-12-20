@@ -146,7 +146,7 @@ export class SceneAnimator {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const {ox,oy,scale}=cupViewport(w,h,this.bleed,data);
+    const {ox,oy,scale}=centerView19(cupViewport(w,h,this.bleed,data),this.canvas,w,h);
     ctx.translate(ox, oy);
     ctx.scale(scale, scale);
 
@@ -2889,4 +2889,14 @@ function cupViewport(w,h,bleed,data){
   const vh=espresso?(glass?398:420):355;
   const scale=Math.min((w-bleed)/vw,h/vh);
   return {scale,ox:(w+bleed-vw*scale)/2,oy:(h-vh*scale)/2-(glass&&espresso?12*scale:0)};
+}
+
+function centerView19(view, canvas, w, h) {
+  if (!canvas || !canvas.closest || !canvas.closest('.extract-fullscreen')) return view;
+  const scale = Math.min(w / 440, h / 398);
+  return {
+    scale,
+    ox: w / 2 - 201 * scale,
+    oy: (h - 398 * scale) / 2 - 12 * scale
+  };
 }

@@ -7713,3 +7713,281 @@ body.cf-running .subbar-v13 .subbar-chip{font-size:14px!important}
   #app .main-stage-v13:not(.review14) .cup-profile-row + .visual-summary-strip {padding-block:3px}
   #app .cup-profile-row + .visual-summary-strip .visual-big-pair {padding-block:0}
 }
+
+.main-stage.extract-fullscreen {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  box-sizing: border-box;
+}
+
+.main-stage.extract-fullscreen * {
+  box-sizing: border-box;
+}
+
+.main-stage.extract-fullscreen .l19-head {
+  position: absolute;
+  top: clamp(10px, 1.8vh, 18px);
+  left: clamp(14px, 2.2vw, 26px);
+  z-index: 4;
+  max-width: min(420px, calc(50vw - 0.26 * (100vh - 150px) - clamp(14px, 2.2vw, 26px) - 14px));
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.main-stage.extract-fullscreen .extract-fs-eyebrow {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+  line-height: 1.2;
+}
+
+.main-stage.extract-fullscreen .extract-fs-title {
+  margin: 0;
+  font-size: clamp(16px, 2.2vw, 22px);
+  font-weight: 650;
+  line-height: 1.15;
+  color: var(--ink);
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+.main-stage.extract-fullscreen .extract-fs-sub {
+  font-size: clamp(11px, 1.3vw, 13px);
+  color: var(--ink-soft);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.main-stage.extract-fullscreen .extract-fs-close {
+  position: absolute;
+  top: clamp(10px, 1.8vh, 18px);
+  right: clamp(14px, 2.2vw, 26px);
+  z-index: 5;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.main-stage.extract-fullscreen .extract-fs-visual {
+  position: relative;
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.main-stage.extract-fullscreen .brew-hero,
+.main-stage.extract-fullscreen .extract-fs-hero {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  overflow: hidden;
+}
+
+.main-stage.extract-fullscreen #scene-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.main-stage.extract-fullscreen .extract-fs-info.l19-bar {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 0.9vh, 10px);
+  padding: clamp(8px, 1.2vh, 12px) clamp(12px, 2vw, 24px) clamp(10px, 1.5vh, 14px);
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 95%, transparent);
+  z-index: 3;
+}
+
+.main-stage.extract-fullscreen .l19-strip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.main-stage.extract-fullscreen .extract-fs-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.main-stage.extract-fullscreen .extract-fs-chips span {
+  font-size: clamp(11px, 1.15vw, 13px);
+  line-height: 1.1;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.main-stage.extract-fullscreen #extract-cupflow {
+  margin: 0;
+  font-size: clamp(11px, 1.2vw, 13px);
+  line-height: 1.2;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.main-stage.extract-fullscreen .l19-strip-main {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: clamp(10px, 1.8vw, 22px);
+  width: 100%;
+  min-width: 0;
+  border-top: 0;
+}
+
+.main-stage.extract-fullscreen .extract-fs-hero-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: clamp(10px, 1.6vw, 22px);
+  min-width: 0;
+  border-top: 0;
+}
+
+.main-stage.extract-fullscreen .extract-fs-sub-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: clamp(8px, 1.4vw, 18px);
+  min-width: 0;
+  padding-left: clamp(8px, 1.2vw, 16px);
+  border-top: 0;
+  border-left: 1px solid var(--line);
+}
+
+.main-stage.extract-fullscreen .extract-fs-big,
+.main-stage.extract-fullscreen .extract-fs-sub-metrics > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-top: 0;
+}
+
+.main-stage.extract-fullscreen .extract-fs-hero-metrics .param-value {
+  font-size: clamp(24px, 3vw, 34px);
+  line-height: 1;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.main-stage.extract-fullscreen .extract-fs-hero-metrics .extract-fs-big:nth-child(2) .param-value {
+  color: var(--accent);
+}
+
+.main-stage.extract-fullscreen .extract-fs-sub-metrics .param-value {
+  font-size: clamp(16px, 2vw, 22px);
+  line-height: 1.05;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.main-stage.extract-fullscreen .param-value span,
+.main-stage.extract-fullscreen .param-value small {
+  font-size: 0.56em;
+  font-weight: 500;
+  color: var(--ink-soft);
+  margin-left: 2px;
+}
+
+.main-stage.extract-fullscreen .param-label {
+  font-size: clamp(11px, 1.25vw, 15px);
+  line-height: 1.2;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.main-stage.extract-fullscreen .weight-bar {
+  width: 100%;
+  max-width: 124px;
+  height: 4px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.main-stage.extract-fullscreen .weight-bar-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.main-stage.extract-fullscreen .bottom-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+  flex-shrink: 0;
+}
+
+.main-stage.extract-fullscreen .bottom-dock button {
+  min-height: 44px;
+  height: clamp(44px, 5.4vh, 48px);
+  padding: 0 clamp(12px, 1.5vw, 18px);
+  font-size: clamp(12px, 1.25vw, 14px);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}

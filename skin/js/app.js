@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.5.18';
+const APP_VERSION = '1.6.0';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -4107,6 +4107,7 @@ function render() {
   }
   enhancePage(state);
   refreshProcess(state);
+  mountLayout19();
   const sceneCanvas = document.getElementById('scene-canvas');
   if (sceneCanvas) {
     sceneAnimator = new SceneAnimator(
@@ -6532,4 +6533,46 @@ function workspace15(){
       val.setAttribute('aria-label',val.textContent);
     }
   }
+}
+
+function mountLayout19() {
+  const root = document.querySelector('.main-stage.extract-fullscreen');
+  if (!root || root.dataset.l19 === '1') return;
+  root.dataset.l19 = '1';
+
+  const info = root.querySelector('.extract-fs-info');
+  const visual = root.querySelector('.extract-fs-visual');
+  if (!info || !visual) return;
+
+  const head = document.createElement('header');
+  head.className = 'l19-head';
+  ['.extract-fs-eyebrow', '.extract-fs-title', '.extract-fs-sub'].forEach((sel) => {
+    const el = info.querySelector(sel);
+    if (el) head.appendChild(el);
+  });
+
+  const closeBtn = root.querySelector('.extract-fs-close');
+
+  const topRow = document.createElement('div');
+  topRow.className = 'l19-strip-top';
+  const chips = info.querySelector('.extract-fs-chips');
+  const cup = info.querySelector('#extract-cupflow');
+  if (chips) topRow.appendChild(chips);
+  if (cup) topRow.appendChild(cup);
+
+  const mainRow = document.createElement('div');
+  mainRow.className = 'l19-strip-main';
+  ['.extract-fs-hero-metrics', '.extract-fs-sub-metrics', '.bottom-dock'].forEach((sel) => {
+    const el = info.querySelector(sel);
+    if (el) mainRow.appendChild(el);
+  });
+
+  info.classList.add('l19-bar');
+  info.appendChild(topRow);
+  info.appendChild(mainRow);
+
+  root.appendChild(visual);
+  root.appendChild(info);
+  root.appendChild(head);
+  if (closeBtn) root.appendChild(closeBtn);
 }
