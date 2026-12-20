@@ -30,12 +30,12 @@ const sampleTelemetry = [
 
 test('v1.3.0 computeShotMilestones extracts first drop, brew start, peak, and flow time accurately', () => {
   const m = computeShotMilestones(sampleTelemetry, sampleProfile);
-  assert.equal(m.firstDropT, 4.5);
-  assert.equal(m.brewStartT, 6);
+  assert.equal(m.firstDropT, 3);
+  assert.equal(m.brewStartT, null);
   assert.equal(m.peakT, 10);
   assert.equal(m.peakP, 6.1);
   assert.equal(m.totalT, 26);
-  assert.equal(m.flowT, 21.5);
+  assert.equal(m.flowT, 23);
 });
 
 test('v1.3.0 computeStageDeltas computes average control delta per stage', () => {

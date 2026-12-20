@@ -9,44 +9,13 @@ import { parseImportedProfileJson } from '../skin/js/v120-ambient.js';
 
 const tr = (zh) => zh;
 
-test('v1.2.0 Dial-in analyzer detects fast, slow, channeling, and balanced shots', () => {
-  const fast = analyzeShotDialIn({ duration: 18, dose: 18, yield: 38, samples: [] }, tr);
-  assert.equal(fast.level, 'warn');
-  assert.match(fast.badge, /流速偏快/);
-
-  const slow = analyzeShotDialIn({ duration: 44, dose: 18, yield: 32, samples: [] }, tr);
-  assert.equal(slow.level, 'warn');
-  assert.match(slow.badge, /流速偏慢/);
-
-  const channeling = analyzeShotDialIn(
-    {
-      duration: 28,
-      dose: 18,
-      yield: 36,
-      samples: [
-        { t: 10, pressure: 9.0, flow: 1.8 },
-        { t: 11, pressure: 6.5, flow: 3.1 },
-      ],
-    },
-    tr,
-  );
-  assert.equal(channeling.level, 'warn');
-  assert.match(channeling.badge, /疑似通道/);
-
-  const balanced = analyzeShotDialIn(
-    {
-      duration: 29,
-      dose: 18,
-      yield: 36,
-      samples: [
-        { t: 10, pressure: 8.8, flow: 1.5 },
-        { t: 20, pressure: 8.5, flow: 1.7 },
-      ],
-    },
-    tr,
-  );
-  assert.equal(balanced.level, 'ok');
-  assert.match(balanced.badge, /萃取均衡/);
+test('do not prescribe grind changes from durations or sparse samples alone', () => {
+  for (const duration of [18, 29, 44, 80]) {
+    const result = analyzeShotDialIn({ duration, dose: 18, yield: 36,
+      samples: [{t:10,pressure:9,flow:1.8},{t:11,pressure:6.5,flow:3.1}] }, tr);
+    assert.equal(result.code, 'limited');
+    assert.doesNotMatch(result.tip, /调粗|调细/);
+  }
 });
 
 test('v1.2.0 Shot comparison computes delta time, yield, and peak pressure', () => {

@@ -1,3 +1,20 @@
+export function cfArrived(w,f){return w>=.045 || f>=.115}
+function cfAxisTime(t,total){
+  if(total<180)return t+'s';
+  const tenths=Math.round(t*10);
+  return Math.floor(tenths/600)+':'+String(Math.floor(tenths/10)%60).padStart(2,'0')+(tenths%10?'.'+tenths%10:'');
+}
+export function cfCupRate(v){
+  if(!Number.isFinite(v))return '—';
+  if(v>0&&v<.01)return '<0.01';
+  return v.toFixed(v>0&&v<.1?2:1);
+}
+
+export function cfRasterDensity(w,h,photo=false) {
+  const scale = Math.max(2, window.devicePixelRatio || 1);
+  return Math.min(photo ? 7 : 4, Math.sqrt((photo ? 10600000 : 4980000)/(w*h)), Math.ceil(scale*32)/32);
+}
+
 // High-DPI dual-axis 5-curve live telemetry, plan curve & history scrubbing chart
 
 export function computeShotMilestones(samples = [], profile = null) {
@@ -13,7 +30,7 @@ export function computeShotMilestones(samples = [], profile = null) {
     const w = Number(s.weight) || 0;
     const cf = Number(s.cupFlow) || 0;
     const p = Number(s.pressure) || 0;
-    if (firstDropT === null && (w >= 0.3 || cf >= 0.15)) {
+    if (firstDropT === null && !s.interpolated && cfArrived(w,cf)) {
       firstDropT = +t.toFixed(1);
     }
     if (p > peakP) {
@@ -21,8 +38,8 @@ export function computeShotMilestones(samples = [], profile = null) {
       peakT = +t.toFixed(1);
     }
   }
-  const preEnd = Number(profile?.preinfusionEnd) || Number(profile?.steps?.[0]?.duration) || 0;
-  const brewStartT = preEnd > 0 && preEnd < totalT ? +preEnd.toFixed(1) : null;
+  const from = Number(profile?.raw?.target_volume_count_start);
+  const brewStartT = Number.isInteger(from) && from>=0 ? samples.find(x=>x.stage>=from)?.t ?? null : null;
   const flowT = firstDropT !== null && totalT > firstDropT ? +(totalT - firstDropT).toFixed(1) : 0;
   return { firstDropT, brewStartT, peakT, peakP: peakP > 0 ? +peakP.toFixed(2) : 0, totalT: +totalT.toFixed(1), flowT };
 }
@@ -32,11 +49,11 @@ export function computeStageDeltas(samples = [], profile = null) {
   if (!steps.length) return [];
   let cursor = 0;
   return steps.map((step, idx) => {
-    const dur = Math.max(1, Number(step.duration) || 1);
+    const dur = Math.max(0, Number(step.duration) || 0);
     const start = cursor;
     const end = cursor + dur;
     cursor = end;
-    const seg = samples.filter((s) => Number(s.t) >= start && Number(s.t) <= end);
+    const seg = samples.filter(s => dur > 0 && Number(s.t) >= start && (Number(s.t) < end || (idx === steps.length - 1 && Number(s.t) === end)));
     const isFlow = step.pump === 'flow';
     const target = isFlow ? Number(step.flow) || 0 : Number(step.pressure) || 0;
     let avgDelta = null;
@@ -79,7 +96,11 @@ export class TelemetryChart {
         const plotW = Math.max(10, rect.width - padL - padR);
         const ratio = Math.max(0, Math.min(1, (x - padL) / plotW));
         const maxT = this.lastDrawArgs.maxT || 30;
-        this.scrubT = Number((ratio * maxT).toFixed(1));
+        const t = ratio * maxT, points = this.lastDrawArgs.samples;
+        const selected = points?.reduce((a,b)=>Math.abs(b.t-t)<Math.abs(a.t-t)?b:a,points[0]);
+        this.scrubT = selected?.t ?? t;
+        if (this.lastDrawArgs.profileSteps?.[selected?.stage])
+          this.lastDrawArgs.activeStageIndex = selected.stage;
         this.draw(this.lastDrawArgs);
         this.onScrub(this.scrubT);
       };
@@ -108,10 +129,11 @@ export class TelemetryChart {
       showResistance = false,
     } = args;
 
-    const dpr = window.devicePixelRatio || 1;
+
     const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(200, Math.floor(rect.width));
-    const h = Math.max(130, Math.floor(rect.height));
+    const w = Math.max(200, rect.width);
+    const h = Math.max(130, rect.height);
+    const dpr = cfRasterDensity(w,h);
 
     if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
       this.canvas.width = Math.round(w * dpr);
@@ -145,9 +167,9 @@ export class TelemetryChart {
     const maxSampleT = samples.length ? samples[samples.length - 1].t : 0;
     const maxGhostT = showGhost && ghostSamples.length ? ghostSamples[ghostSamples.length - 1].t : 0;
     const maxPlanT = hasStageBands
-      ? profileSteps.reduce((acc, s) => acc + Math.max(1, Number(s.duration) || 1), 0)
+      ? profileSteps.reduce((acc, s) => acc + Math.max(0, Number(s.duration) || 0), 0)
       : 0;
-    const maxT = Math.max(20, Math.ceil(Math.max(maxSampleT, maxGhostT, maxPlanT ? Math.min(maxPlanT, 45) : 30) / 5) * 5);
+    const maxT = Math.max(20, Math.ceil(Math.max(maxSampleT, maxGhostT, maxPlanT ? maxPlanT : 30) / 5) * 5);
     this.lastDrawArgs.maxT = maxT;
 
     let maxLeft = 10;
@@ -156,7 +178,13 @@ export class TelemetryChart {
         if (Number.isFinite(value)) maxLeft = Math.max(maxLeft, Math.ceil(value / 5) * 5);
       }
     }
-    const maxRight = Math.max(40, Math.ceil(targetYield / 10) * 10 + 10);
+    let topWeight=Number(targetYield)||0;
+    for(const pt of samples)if(Number.isFinite(pt.weight))topWeight=Math.max(topWeight,pt.weight);
+    if(showGhost)for(const pt of ghostSamples) {
+      if(Number.isFinite(pt.weight))topWeight=Math.max(topWeight,pt.weight);
+      if(Number.isFinite(pt.pressure))maxLeft=Math.max(maxLeft,Math.ceil(pt.pressure/5)*5);
+    }
+    const maxRight=Math.max(40,Math.ceil(topWeight/10)*10+10);
 
     const xOf = (t) => padL + (Math.max(0, Math.min(maxT, t)) / maxT) * plotW;
     const yLeft = (v) => padT + plotH - (Math.max(0, Math.min(maxLeft, v)) / maxLeft) * plotH;
@@ -176,10 +204,10 @@ export class TelemetryChart {
     if (hasStageBands) {
       let tCursor = 0;
       let lastLabelRight = padL - 6;
-      const stageFont = '500 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
-      const visibleSteps = profileSteps.slice(0, 5);
+      const stageFont = '500 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+      const visibleSteps = profileSteps;
       visibleSteps.forEach((step, idx) => {
-        const dur = Math.max(1, Number(step.duration) || 1);
+        const dur = Math.max(0, Number(step.duration) || 0);
         const sStart = tCursor;
         const sEnd = Math.min(maxT, tCursor + dur);
         tCursor += dur;
@@ -220,14 +248,9 @@ export class TelemetryChart {
         // Never pass maxWidth to fillText (which squishes glyphs into a fake condensed font).
         // Truncate cleanly with ellipsis when a stage segment is narrow, and skip if overlapping.
         const availW = segW - 6;
-        if (availW >= 26) {
+        if (availW >= 17) {
           let label = numPrefix + String(rawLabel || '').trim();
-          if (ctx.measureText(label).width > availW) {
-            while (label.length > 1 && ctx.measureText(label + '…').width > availW) {
-              label = label.slice(0, -1);
-            }
-            label = label.length > 0 ? label + '…' : '';
-          }
+          if(ctx.measureText(label).width > availW) label=numPrefix.trim();
           if (label) {
             const drawW = ctx.measureText(label).width;
             const cx = x1 + segW / 2;
@@ -244,7 +267,7 @@ export class TelemetryChart {
     }
 
     // Minimalist 3 hairline horizontal gridlines (0%, 50%, 100%)
-    ctx.font = '10px ui-monospace, SFMono-Regular, monospace';
+    ctx.font = '530 13.5px -apple-system, system-ui, sans-serif, SFMono-Regular, monospace';
     ctx.lineWidth = 1;
     for (let i = 0; i <= 2; i++) {
       const valL = (i * maxLeft) / 2;
@@ -272,11 +295,11 @@ export class TelemetryChart {
 
     // X-axis ticks
     ctx.textAlign = 'center';
-    const tickSeconds = Math.max(5, Math.ceil(maxT / Math.max(1, Math.floor(plotW / 46)) / 5) * 5);
+    const tickSeconds = Math.max(5, Math.ceil(maxT / Math.max(1, Math.floor(plotW / (maxT>=180?64:46))) / 5) * 5);
     for (let t = 0; t <= maxT; t += tickSeconds) {
       const x = xOf(t);
       ctx.fillStyle = colMuted;
-      ctx.fillText(`${t}s`, x, h - 7);
+      ctx.fillText(cfAxisTime(t,maxT), x, h - 7);
     }
 
     // Planned target dashed overlay from profile steps
@@ -286,7 +309,7 @@ export class TelemetryChart {
       ctx.lineWidth = 1.4;
       let tc = 0;
       for (const step of profileSteps) {
-        const dur = Math.max(1, Number(step.duration) || 1);
+        const dur = Math.max(0, Number(step.duration) || 0);
         const sStart = tc;
         const sEnd = Math.min(maxT, tc + dur);
         tc += dur;
@@ -318,7 +341,7 @@ export class TelemetryChart {
       ctx.restore();
       ctx.fillStyle = colMuted;
       ctx.textAlign = 'left';
-      ctx.font = '10.5px ui-monospace, monospace';
+      ctx.font = '13px ui-monospace, monospace';
       const labelWidth = ctx.measureText(preinfusionLabel).width;
       ctx.fillText(preinfusionLabel, Math.max(padL, Math.min(px + 6, w - padR - labelWidth)), padT + 10, plotW);
     }
@@ -342,7 +365,7 @@ export class TelemetryChart {
       ctx.restore();
       const text = firstDropLabel || `First drop ${firstDropT.toFixed(1)}s`;
       ctx.save();
-      ctx.font = '10px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.font = '13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
       ctx.fillStyle = colAccent;
       const tw = ctx.measureText(text).width;
       const placeLeft = fx - padL > tw + 12;
@@ -396,9 +419,12 @@ export class TelemetryChart {
         ctx.beginPath();
         ctx.arc(lastValid.x, lastValid.y, 3.5, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 0.24;
+        ctx.lineWidth=1.2;
+        ctx.strokeStyle=theme==='naked'?'#201f1c':'#fffefa';
+        ctx.stroke();
+        ctx.globalAlpha = 0.16;
         ctx.beginPath();
-        ctx.arc(lastValid.x, lastValid.y, 8, 0, Math.PI * 2);
+        ctx.arc(lastValid.x, lastValid.y, 7.4, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -406,14 +432,14 @@ export class TelemetryChart {
 
     // Ghost Shot overlay
     if (showGhost && ghostSamples.length > 1) {
-      drawSeries(ghostSamples, (p) => yLeft(p.pressure), colGhost, 1.3, true, false, 0.7);
-      drawSeries(ghostSamples, (p) => yRight(p.weight), colGhost, 1.3, true, false, 0.7);
+      drawSeries(ghostSamples, (p) => yLeft(p.pressure), colGhost, 1.3, true, false, 0.93);
+      drawSeries(ghostSamples, (p) => yRight(p.weight), colGhost, 1.3, true, false, 0.93);
     }
 
     // Secondary curves (thinner, lower opacity)
-    drawSeries(samples, (p) => yTemp(p.temp), colTemp, 1.3, false, false, 0.58);
-    drawSeries(samples, (p) => yLeft(p.cupFlow), colCupFlow, 1.4, false, false, 0.72);
-    drawSeries(samples, (p) => yLeft(p.flow), colFlow, 1.45, false, false, 0.68);
+    drawSeries(samples, (p) => yTemp(p.temp), colTemp, 1.6, false, false, 0.75);
+    drawSeries(samples, (p) => yLeft(p.cupFlow), colCupFlow, 1.75, false, false, 0.9);
+    drawSeries(samples, (p) => yLeft(p.flow), colFlow, 1.9, false, false, 0.86);
     // Primary curves (Pressure + Weight with subtle glow area & endpoint dot)
     drawSeries(samples, (p) => yLeft(p.pressure), colPressure, 2.3, false, 'pressure', 0.98, true);
     drawSeries(samples, (p) => yRight(p.weight), colWeight, 2.3, false, 'weight', 1, true);
@@ -462,11 +488,11 @@ export class TelemetryChart {
 
 export function profilePath(profile, width, height) {
   const steps = profile?.steps || [];
-  const duration = steps.reduce((total, step) => total + Math.max(0.1, step.duration), 0);
+  const duration = steps.reduce((total, step) => total + Math.max(0, step.duration), 0);
   let elapsed = 0;
   let path = 'M0 ' + height;
   for (const step of steps) {
-    const seconds = Math.max(0.1, step.duration);
+    const seconds = Math.max(0, step.duration);
     const ratio = step.pump === 'flow' ? step.flow / 8 : step.pressure / 12;
     const top = (height * (1 - Math.min(1, Math.max(0, ratio)))).toFixed(1);
     const start = ((width * (elapsed + seconds * 0.2)) / duration).toFixed(1);
@@ -509,7 +535,7 @@ export function renderMiniProfileSVG(profile, theme, lang = 'zh') {
 
 export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 36, localizeStep = null, editMode = false) {
   const steps = Array.isArray(profile?.steps) && profile.steps.length ? profile.steps : [];
-  const totalDur = Math.max(10, steps.reduce((acc, s) => acc + Math.max(1, Number(s.duration) || 1), 0));
+  const totalDur = Math.max(.1, steps.reduce((acc, s) => acc + Math.max(0, Number(s.duration) || 0), 0));
   const maxY = Math.max(10, ...steps.map((s) => (s.pump === 'flow' ? Number(s.flow) || 0 : Number(s.pressure) || 0)));
   const maxG = Math.max(40, Math.ceil((Number(targetYield) || 36) / 10) * 10);
 
@@ -572,7 +598,7 @@ export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 
   };
 
   steps.forEach((step, idx) => {
-    const dur = Math.max(1, Number(step.duration) || 1);
+    const dur = Math.max(0, Number(step.duration) || 0);
     const x1 = xOf(cursor);
     const x2 = xOf(cursor + dur);
     cursor += dur;
@@ -587,7 +613,7 @@ export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 
 
     if (idx > 0) {
       dividersSvg += `<line x1="${x1.toFixed(1)}" y1="${padT}" x2="${x1.toFixed(1)}" y2="${padT + plotH}" stroke="${editMode ? accentCol : gridCol}" stroke-width="${editMode ? 1.2 : 1}" stroke-dasharray="3 3" opacity="${editMode ? 0.6 : 1}" vector-effect="non-scaling-stroke" />`;
-      if (editMode) {
+      if (editMode && steps[idx-1].duration>0 && step.duration>0) {
         handlesSvg += `<g class="plan-drag-divider" data-drag-divider="${idx - 1}" style="cursor:ew-resize;">
           <rect x="${(x1 - 9).toFixed(1)}" y="${(padT + plotH / 2 - 12).toFixed(1)}" width="18" height="24" rx="5" fill="${theme === 'naked' ? '#242019' : '#faf6ef'}" stroke="${accentCol}" stroke-width="1.3" />
           <text x="${x1.toFixed(1)}" y="${(padT + plotH / 2 + 3.5).toFixed(1)}" text-anchor="middle" fill="${accentCol}" font-size="9.5" font-weight="700">↔</text>
@@ -663,9 +689,9 @@ export function renderPlanProfileSVG(profile, theme, lang = 'zh', targetYield = 
   let xTicksHtml = '';
   const tickCount = 5;
   for (let i = 0; i <= tickCount; i++) {
-    const tVal = Math.round((totalDur / tickCount) * i);
+    const tVal = +((totalDur / tickCount) * i).toFixed(1);
     const leftPct = ((xOf(tVal) / W) * 100).toFixed(2);
-    xTicksHtml += `<span class="plan-axis-x tabular" style="left:${leftPct}%;">${tVal}s</span>`;
+    xTicksHtml += `<span class="plan-axis-x tabular" style="left:${leftPct}%;">${cfAxisTime(tVal,totalDur)}</span>`;
   }
 
   return `<svg id="plan-curve-svg" viewBox="0 0 ${W} ${H}" data-total-dur="${totalDur}" data-max-y="${maxY}" class="plan-curve-svg ${editMode ? 'is-editing' : ''}" preserveAspectRatio="none">${bandsSvg}${gridSvg}${dividersSvg}${areaFill}${yieldCurve}${segsSvg}${endCursor}${handlesSvg}</svg><div class="plan-curve-labels" aria-hidden="true">${stageLabelsHtml}${yLabelsHtml}${xTicksHtml}</div>`;
@@ -675,7 +701,7 @@ export function renderColoredThumbSVG(profile, theme) {
   const steps = Array.isArray(profile?.steps) && profile.steps.length ? profile.steps : [];
   const w = 64;
   const h = 29;
-  const duration = Math.max(1, steps.reduce((total, step) => total + Math.max(0.1, Number(step.duration) || 1), 0));
+  const duration = Math.max(1, steps.reduce((total, step) => total + Math.max(0, Number(step.duration) || 0), 0));
   const flowCol = theme === 'naked' ? '#4ca8f5' : '#4b759a';
   const pressCol = theme === 'naked' ? '#38d399' : '#3d8b68';
   let elapsed = 0;
@@ -683,7 +709,7 @@ export function renderColoredThumbSVG(profile, theme) {
   let prevY = h;
   let segs = '';
   for (const step of steps) {
-    const seconds = Math.max(0.1, Number(step.duration) || 1);
+    const seconds = Math.max(0, Number(step.duration) || 0); if(!seconds) continue;
     const isFlow = step.pump === 'flow';
     const ratio = isFlow ? (Number(step.flow) || 0) / 8 : (Number(step.pressure) || 0) / 12;
     const top = h * (1 - Math.min(1, Math.max(0, ratio)));

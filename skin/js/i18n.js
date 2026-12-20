@@ -30,8 +30,8 @@ export const DICT = {
     cupFlow: '杯流',
     time: '经过时间',
     ghost: '鬼影曲线',
-    ghostOn: '鬼影开',
-    ghostOff: '鬼影关',
+    ghostOn: '参考线 ✓',
+    ghostOff: '参考线',
     searchProfiles: '搜索方案名称…',
     profileCount: (n) => `共 ${n} 个方案`,
     startBrew: '开始萃取',
@@ -92,12 +92,12 @@ export const DICT = {
     navAbout: '演示与关于',
     themeLabel: '视觉主题',
     themeCremaName: '映杯 · CremaGlass',
-    themeCremaDesc: '温润石膏浅色 · 双层玻璃杯实时注液',
+    themeCremaDesc: '温润石膏浅色 · 白瓷杯实时注液',
     themeNakedName: '鎏金 · NakedFlow',
     themeNakedDesc: '深空炭黑香槟金 · 无底手柄 3D 剖面',
     languageLabel: '界面语言',
     extractionDisplay: '萃取显示选项',
-    ghostToggle: '鬼影参考曲线（萃取时虚线叠加历史曲线便于对比）',
+    ghostToggle: '萃取参考线（用虚线显示参考杯）',
     ghcToggle: '冲煮头实体按键模式（GHC 提示）',
     autoRefillToggle: '自动上水套件图标显示',
     connectedDevices: '已连接设备',
@@ -139,8 +139,8 @@ export const DICT = {
     cupFlow: 'CUP FLOW',
     time: 'TIME',
     ghost: 'Ghost',
-    ghostOn: 'GHOST ON',
-    ghostOff: 'GHOST OFF',
+    ghostOn: 'Reference ✓',
+    ghostOff: 'Reference',
     searchProfiles: 'Search profiles…',
     profileCount: (n) => `${n} profiles`,
     startBrew: 'START BREW',
@@ -197,7 +197,7 @@ export const DICT = {
     navAbout: 'Demo & About',
     themeLabel: 'VISUAL THEME',
     themeCremaName: 'CREMA GLASS (Day)',
-    themeCremaDesc: 'Warm Alabaster · Double-Walled Live Pour',
+    themeCremaDesc: 'Warm Alabaster · White porcelain',
     themeNakedName: 'NAKED FLOW (Night)',
     themeNakedDesc: 'Obsidian & Gold · 3D Cutaway Portafilter',
     languageLabel: 'LANGUAGE',
@@ -234,7 +234,7 @@ export function toTrad(text) {
   if (typeof text !== 'string' || !text) return text;
   let out = '';
   for (const ch of text.replaceAll("周末","週末")) out += S2T_MAP.get(ch) ?? ch;
-  return out;
+  return out.replaceAll('控製','控制').replaceAll('恢複','恢復');
 }
 
 export function toSimp(text) {

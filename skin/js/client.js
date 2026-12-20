@@ -30,7 +30,7 @@ function parseTimestampMs(v) {
 
 export function demoTemperature(profile, elapsed, target = profile.temp) {
   const steps = profile.raw?.steps;
-  if (!steps?.length || elapsed <= 0) return target;
+  if (!steps?.length || elapsed < 0) return target;
   let end = 0;
   let temperature = profile.temp;
   for (const step of steps) {
@@ -42,9 +42,18 @@ export function demoTemperature(profile, elapsed, target = profile.temp) {
   return Number((temperature + (target - profile.temp)).toFixed(1));
 }
 
+function cfSimulatedGoal(profile, target) {
+  return profile?.raw && !(Number(profile.raw.target_weight)>0) && target===profile.yield;
+}
+export function isServiceProfile(p) {
+  return ['cleaning','calibrate','manual'].includes(p?.raw?.beverage_type) || p?.id==='Steam_only';
+}
+function validDemoDuration(seconds) {
+  return seconds > 0 && seconds <= 3600;
+}
 function generateReferenceCurve(profile, duration, target = profile.temp, targetWeight = profile.yield) {
   const steps = profile.steps;
-  const lengths = steps.map(step => Math.min(60, step.duration));
+  const lengths = steps.map(step => Math.max(0, step.duration));
   // Pump flow during puck wetting is mostly retained upstream. Only apply
   // this model to a prefilling phase with an actual extraction following it.
   const wetting = steps.map((step,i) => {
@@ -56,16 +65,17 @@ function generateReferenceCurve(profile, duration, target = profile.temp, target
       !/pre[ -]?(infus|fill)|^fill$|^wetting/i.test(next.name?.en || ''));
   });
   const total = lengths.reduce((sum, seconds) => sum + seconds, 0);
-  const ticks = Math.max(1, Math.round(10 * (duration ?? Math.min(60, total))));
+  if (!validDemoDuration(total)) throw Error('Invalid simulation duration');
+  const ticks = Math.max(1, Math.round(10 * (duration ?? total)));
   const samples = [];
-  let previousFlow = 0;
+  let previousFlow = 0, reservoir=0, discharge=0;
   let previousPressure = 0;
   let weight = 0;
   let index = 0;
   let start = 0;
   let sourceTime = 0;
   for (let tick = 0; tick <= ticks; tick++) {
-    const position = Math.min(tick * total / ticks, Math.max(0, total - 0.00001));
+    const position = Math.min(duration == null ? tick/10 : tick * total / ticks, Math.max(0, total - 0.00001));
     while (index < steps.length - 1 && position >= start + lengths[index]) {
       start += lengths[index];
       sourceTime += steps[index].duration;
@@ -78,7 +88,14 @@ function generateReferenceCurve(profile, duration, target = profile.temp, target
     previousFlow += (flow - previousFlow) * 0.22;
     previousPressure += (pressure - previousPressure) * 0.16;
     const delivered = wetting[index] ? Math.min(.52,previousFlow*.12) : previousFlow;
-    const cupFlow = tick < 10 ? 0 : delivered * Math.min(1, (tick - 10) / 30);
+    // Model retention before the first drops, then a gradual rise in puck permeability.
+    const age = tick/10, wet = Math.max(0, Math.min(1, (age - 1.65)/3.25))
+    const permeation = .84 + .16 * Math.tanh((age-9)/6) + .025*Math.sin(age*1.7)
+    // Two causal lags for the simulated puck and suspended film, before mass normalization.
+    const input=delivered * wet * wet * (3 - 2*wet) * permeation;
+    reservoir+=(input-reservoir)*.182;
+    discharge+=(reservoir-discharge)*.157;
+    const cupFlow=discharge;
     weight += cupFlow / 10;
     samples.push({
       t: tick / 10, stage: index,
@@ -86,10 +103,14 @@ function generateReferenceCurve(profile, duration, target = profile.temp, target
       temp: demoTemperature(profile, sourceTime, target), cupFlow, weight,
     });
   }
-  const scale = weight > 0 ? targetWeight / weight : 0;
-  for (const sample of samples) {
-    sample.weight = +(sample.weight * scale).toFixed(2);
-    sample.cupFlow = +(sample.cupFlow * scale).toFixed(2);
+  const scale = weight > 0 && !isServiceProfile(profile) ? targetWeight / weight : 0;
+  // Use the same mass samples for every interval, including the end of a pause.
+  const end=samples.at(-1), finalWeight=scale>0?targetWeight:0;
+  let prev=0;
+  for(const sample of samples){
+    sample.weight=sample===end?finalWeight:Math.min(finalWeight,sample.weight*scale);
+    sample.cupFlow=(sample.weight-prev)*10;
+    prev=sample.weight;
   }
   return samples;
 }
@@ -362,7 +383,7 @@ export class DecaidBridge {
       history: [
         {
           id: 'shot-103',
-          timestamp: '今天 08:42',
+          ...cfFixtureTime(0,8,42),
           profileId: defaultProfiles[0].id,
           profileTitle: defaultProfile.title,
           beanZh: '埃塞俄比亚 · 古吉花魁日晒',
@@ -376,11 +397,11 @@ export class DecaidBridge {
           sweetness: 8,
           bitterness: 3,
           note: '白桃与茉莉香气清晰，尾韵干净甜感足。',
-          samples: ghostSamples,
+          samples: generateReferenceCurve(defaultProfile,28.4,92.5,36.2),
         },
         {
           id: 'shot-102',
-          timestamp: '昨天 14:15',
+          ...cfFixtureTime(1,14,15),
           profileId: defaultProfiles[1].id,
           profileTitle: defaultProfiles[1].title,
           beanZh: '巴拿马 · 波奎特水洗瑰夏',
@@ -394,11 +415,11 @@ export class DecaidBridge {
           sweetness: 8,
           bitterness: 2,
           note: '柑橘酸质明亮，茶感丝滑。',
-          samples: generateReferenceCurve(defaultProfiles[1], 30.2),
+          samples: generateReferenceCurve(defaultProfiles[1], 30.2,93,42),
         },
         {
           id: 'shot-101',
-          timestamp: '昨天 09:05',
+          ...cfFixtureTime(1,9,5),
           profileId: defaultProfiles[2].id,
           profileTitle: defaultProfiles[2].title,
           beanZh: '哥伦比亚 · 粉红波旁拼配',
@@ -412,7 +433,7 @@ export class DecaidBridge {
           sweetness: 7,
           bitterness: 5,
           note: '做拿铁很稳，黑巧坚果调性突出。',
-          samples: generateReferenceCurve(defaultProfiles[2], 27.6),
+          samples: generateReferenceCurve(defaultProfiles[2], 27.6,91,37),
         },
       ],
     };
@@ -863,6 +884,7 @@ export class DecaidBridge {
         l.elapsed = Math.max(0, (ms - this.shotStartMs) / 1000);
         s.samples.push({
           t: l.elapsed,
+          stage: Number.isInteger(data.profileFrame) ? data.profileFrame : undefined,
           pressure: l.pressure,
           flow: l.flow,
           temp: l.temp,
@@ -1008,6 +1030,7 @@ export class DecaidBridge {
     const samples = data
       .map(({ machine: m = {}, scale: q }) => ({
         t: (Date.parse(m.timestamp) - first) / 1000,
+        stage: Number.isInteger(m.profileFrame) ? m.profileFrame : undefined,
         pressure: Number(m.pressure),
         flow: Number(m.flow),
         temp: Number(m.groupTemperature ?? m.mixTemperature),
@@ -1023,6 +1046,7 @@ export class DecaidBridge {
       profileId: match?.id,
       beanZh: bean,
       beanEn: bean,
+      requestedYield: Number(wf.context?.targetYield)>0 ? Number(wf.context.targetYield) : undefined,
       dose: Number(a.actualDoseWeight ?? wf.context?.targetDoseWeight) || 0,
       yield: Number(a.actualYield ?? lastItem(samples)?.weight) || 0,
       duration: samples.length ? +lastItem(samples).t.toFixed(1) : '—',
@@ -1177,13 +1201,16 @@ export class DecaidBridge {
       if (Number(p.raw.target_weight) > 0) settings.targetYield = p.yield;
       return this.queue(settings, true);
     }
+    const seconds = p.steps.reduce((t, step) => t + Math.max(0, step.duration), 0);
+    if (!validDemoDuration(seconds)) return false;
+    const ghostSamples = generateReferenceCurve(p);
     this.currentProfile = p;
     Object.assign(this.state, {
       profileId: id,
       dose: p.dose,
       targetYield: p.yield,
       targetTemp: p.temp,
-      ghostSamples: generateReferenceCurve(p),
+      ghostSamples,
     });
     this.state.live.temp = p.temp;
     this.emit();
@@ -1443,6 +1470,7 @@ export class DecaidBridge {
     this.emit();
 
     const curve = generateReferenceCurve(profile, undefined, this.state.targetTemp, this.state.targetYield);
+    this.state.samples.push(curve[0]);
     let tick = 0;
     this.simTimer = setInterval(() => {
       const sample = curve[++tick];
@@ -1450,9 +1478,7 @@ export class DecaidBridge {
       this.state.stageName = profile.steps[sample.stage].name;
       Object.assign(this.state.live, sample, { elapsed: sample.t });
       this.state.scaleWeight = sample.weight;
-      if (tick % 2 === 0 || tick === curve.length - 1 || sample.stage !== curve[tick - 1].stage) {
-        this.state.samples.push(sample);
-      }
+      this.state.samples.push(sample);
       if (tick === curve.length - 1) {
         this.finishDemoShot();
         return;
@@ -1468,6 +1494,12 @@ export class DecaidBridge {
     if (interrupted && lastItem(this.state.samples)?.t !== live.elapsed) {
       const { elapsed, stage, pressure, flow, temp, cupFlow, weight } = live;
       this.state.samples.push({ t: elapsed, stage, pressure, flow, temp, cupFlow, weight });
+    }
+    if(isServiceProfile(profile)){
+      Object.assign(this.state.live,{cupFlow:0,pressure:0,flow:0,weight:0});
+      Object.assign(this.state,{machineState:'idle',stageIndex:0,scaleWeight:0});
+      this.emit();
+      return;
     }
     const finished = {
       id: `shot-${Date.now()}`,
@@ -1494,6 +1526,7 @@ export class DecaidBridge {
     this.state.live.flow = 0;
     if (!interrupted) this.state.ghostSamples = deepClone(this.state.samples);
     finished.requestedYield = this.state.targetYield;
+    finished.simulatedGoal = cfSimulatedGoal(profile, this.state.targetYield);
     this.onDose?.(finished,profile);
     this.state.machineState = 'idle';
     this.state.stageIndex = 0;
@@ -2219,7 +2252,7 @@ export class DecaidBridge {
       return [
         {
           id: 'steam-demo-1',
-          timestamp: '今天 08:48',
+          ...cfFixtureTime(0,8,48),
           temp: 158,
           flow: 2.4,
           duration: 28,
@@ -2227,7 +2260,7 @@ export class DecaidBridge {
         },
         {
           id: 'steam-demo-2',
-          timestamp: '昨天 14:22',
+          ...cfFixtureTime(1,14,22),
           temp: 155,
           flow: 2.2,
           duration: 24,
@@ -2250,4 +2283,10 @@ export class DecaidBridge {
       return [];
     }
   }
+}
+
+
+function cfFixtureTime(days,hour,minute){
+  const d=new Date();d.setDate(d.getDate()-days);d.setHours(hour,minute,0,0);
+  return {epochMs:d.getTime(), timestamp:[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')+' '+String(hour).padStart(2,'0')+':'+String(minute).padStart(2,'0')};
 }

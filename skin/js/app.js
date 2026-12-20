@@ -1,4 +1,4 @@
-import { DecaidBridge } from './client.js';
+import { DecaidBridge, isServiceProfile } from './client.js';
 import { t, toTrad, toSimp } from './i18n.js';
 import { CHIME_TONES, playChime, playFirstDropTone, unlockAudio } from './chime.js';
 import {
@@ -12,7 +12,7 @@ import {
 } from './v110-panels.js';
 import { SceneAnimator } from './animator.js';
 import {
-  TelemetryChart,
+  TelemetryChart, cfArrived, cfCupRate,
   renderMiniProfileSVG,
   renderPlanProfileSVG,
   renderColoredThumbSVG,
@@ -50,7 +50,7 @@ import {
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.4.5';
+const APP_VERSION = '1.5.13';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -689,14 +689,19 @@ const bridge = new DecaidBridge(
     const justStopped = state.stopped && state.stopped !== lastStop;
     lastStop = state.stopped;
     if (state.machineState !== prevMachineState && ['espresso','steam','hotwater'].includes(state.machineState))
-      sceneMotion.scene = null;
+      Object.assign(sceneMotion,{scene:null,finish:null,tick:null,surfaceMass:null});
     const overlaysDismissed = isActiveRunState(state.machineState) ? dismissOverlaysForRun() : false;
     const modalDismissed = ui.confirmModal && isConfirmBlocked(state) && closeConfirmModal(false);
     syncLiveRecap(state);
     if (lastYield?.mode !== state.mode) lastYield = null;
     if (ui.recapShot && Number.isFinite(ui.recapShot.yield))
       lastYield = { mode: state.mode, grams: ui.recapShot.yield };
-    if (justStopped) {
+    if(state.mode==='demo' && prevMachineState==='espresso' && state.machineState==='idle' && isServiceProfile(bridge.getActiveProfile())){
+      ui.recapShot=null;ui.extractScrub=null;ui.extractFullscreen=false;
+      ui.page='ready';lastYield=null;state.stopped=null;bridge.stopFrame=null;
+      showToast(justStopped?tr('方案演示已停止','Simulation stopped'):tr('方案演示完成','Simulation complete'));
+      render();
+    } else if (justStopped) {
       if (state.stopped.kind === 'espresso') {
         const grams = state.stopped.live?.weight;
         lastYield = { mode: state.mode, grams: state.stopped.scaleStale ? null : grams };
@@ -1448,7 +1453,7 @@ function beanList() {
           <button data-beans="edit">${tr('编辑','Edit')}</button>
         </div>
       </article>`;
-    }).join('') || `<p>${tr('没有匹配的咖啡豆','No matching beans')}</p>`;
+    }).join('') || `${cfBeanEmpty(pantry.records.length,beanQuery,beanFilter)}`;
   }
   search.oninput = populate;
   populate();
@@ -1681,8 +1686,8 @@ function getDisplayStageIndices(steps) {
 
 function getPlannedDuration(profile) {
   const steps = Array.isArray(profile?.steps) ? profile.steps : [];
-  const total = steps.reduce((acc, s) => acc + Math.max(1, Number(s.duration) || 1), 0);
-  return Math.round(total || 28);
+  const total = steps.reduce((acc, s) => acc + Math.max(0, Number(s.duration) || 0), 0);
+  return total || 28;
 }
 
 function getStageTargetInfo(profile, stageIndex1Based, live) {
@@ -1717,7 +1722,7 @@ function renderMilestoneBarHTML(milestones) {
     <span class="ms-left">
       <span><i class="ms-dot" style="background:var(--cup-flow)"></i>${tr('初滴', 'Drop')} <strong>${dropStr}</strong></span>
       <span class="ms-sep">·</span>
-      <span><i class="ms-dot" style="background:var(--flow)"></i>${tr('主萃', 'Brew')} <strong>${brewStr}</strong></span>
+      <span><i class="ms-dot" style="background:var(--flow)"></i>${tr('计量起点', 'Vol. start')} <strong>${brewStr}</strong></span>
       <span class="ms-sep">·</span>
       <span><i class="ms-dot" style="background:var(--pressure)"></i>${tr('峰值', 'Peak')} <strong>${peakStr}</strong></span>
     </span>
@@ -1734,7 +1739,7 @@ function renderStageCardsHTML(profile, { mode = 'ready', activeStageIndex = -1, 
   if (!indices.length) return '';
   let tCursor = 0;
   const ranges = steps.map((s) => {
-    const dur = Math.max(1, Math.round(Number(s.duration) || 1));
+    const dur = Math.max(0, Number(s.duration) || 0);
     const start = tCursor;
     const end = tCursor + dur;
     tCursor = end;
@@ -1782,7 +1787,7 @@ function getEstimatedShotTime(profile, history = []) {
     : [];
   if (matched.length) {
     const avg = matched.slice(0, 5).reduce((acc, h) => acc + Number(h.duration), 0) / Math.min(5, matched.length);
-    return { seconds: Math.round(avg), isRef: true };
+    return { seconds: Number(avg.toFixed(1)), count: Math.min(matched.length,5), isRef: true };
   }
   return { seconds: getPlannedDuration(profile), isRef: false };
 }
@@ -1880,7 +1885,7 @@ function renderReadyPage(state) {
           <div class="visual-ratio-line">${tr('预计粉液比', 'Target ratio')} 1 : ${ratio} · ${profile.steps.length} ${tr('阶段', 'stages')}</div>
           <div class="visual-big-pair tabular">
             <div class="visual-big-cell">
-              <div class="visual-big-label">${est.isRef ? tr('参考时长', 'Ref time') : tr('上限时长', 'Max time')}</div>
+              <div class="visual-big-label">${est.isRef ? tr(`同方案均时 · ${est.count} 杯`, `Profile avg · ${est.count} ${est.count===1?'shot':'shots'}`) : tr('上限时长', 'Max time')}</div>
               <div class="visual-big-val">${est.seconds}<span>s</span></div>
             </div>
             <div class="visual-big-cell">
@@ -1938,7 +1943,7 @@ function renderReadyPage(state) {
               <span><i class="ms-dot" style="background:var(--pressure)"></i>${tr('压力 bar', 'bar')}</span>
               <span><i class="ms-dot" style="background:var(--flow)"></i>${tr('流速 mL/s', 'mL/s')}</span>
               <span><i class="ms-dot" style="background:var(--weight)"></i>${tr('目标 g', 'g')}</span>
-              <button type="button" class="curve-drag-toggle" data-action="toggle-curve-edit" ${ui.recipeLocked || !profile.steps?.length ? 'disabled' : ''}>${tr('✎ 拖曲线', '✎ Drag')}</button>
+              <button type="button" class="curve-drag-toggle" data-action="toggle-curve-edit" ${ui.recipeLocked || !profile.steps?.length ? 'disabled' : ''}>${tr('编辑曲线', 'Edit curve')}</button>
             </span>` }
           </div>
           <div class="plan-curve-host" style="position:relative;">
@@ -1950,7 +1955,7 @@ function renderReadyPage(state) {
         <div class="stages-section-v13">
           <div class="stages-head-v13">
             <span><strong>${tr('阶段设定', 'Stages')}</strong> · ${tr('点击阶段卡片直接编辑', 'Tap a stage to edit')}</span>
-            <span class="tabular">${tr('方案上限', 'Max')} ${estTime}s</span>
+            <span class="tabular">${est.isRef ? tr('方案上限','Max')+' '+estTime+'s' : profile.steps.length+' '+tr('阶段','stages')}</span>
           </div>
           ${renderStageCardsHTML(profile, { mode: 'ready' })}
         </div>
@@ -1961,6 +1966,102 @@ function renderReadyPage(state) {
       ${renderProcessDock(state, 'espresso')}
     </footer>
   </main>`;
+}
+
+
+function reportValue(value, places) {
+  return Number.isFinite(value) ? value.toFixed(places) : '—';
+}
+function cupRatio(shot) {
+  return Number.isFinite(shot.dose) && shot.dose>0 && Number.isFinite(shot.yield) && shot.yield>0
+    ? `1:${reportValue(shot.yield/shot.dose,1)}` : '';
+}
+function historySummary(shot, ratio=false) {
+  const just = (value,unit) => Number.isFinite(value) ? reportValue(value,1)+unit : '—';
+  const value = ratio && cupRatio(shot);
+  const pair = value ? ` (${value})` : '';
+  return `${just(shot.dose,'g')} → ${just(shot.yield,'g')}${pair} · ${just(shot.duration,'s')}`;
+}
+function historyWithTrace(shot) {
+  if (!shot) return null;
+  const rows = shot.samples;
+  return Array.isArray(rows) && rows.every((p,i)=>Number.isFinite(p?.t) && p.t>=0 && (!i || p.t>=rows[i-1].t))
+    ? shot : {...shot,samples:[]};
+}
+function historyReadout(sample) {
+  const f = reportValue;
+  return `<span><strong>${f(sample.t,2)} s</strong></span>
+    <span style="color:var(--pressure)">${f(sample.pressure,2)} bar</span>
+    <span style="color:var(--flow)">${f(sample.flow,2)} mL/s</span>
+    <span style="color:var(--temp)">${f(sample.temp,1)} °C</span>
+    <span style="color:var(--weight)">${f(sample.weight,1)} g</span>
+    <small>${tr('点曲线查看读数','Tap chart for values')}</small>`;
+}
+
+function analysisBlock(analysis, shot, actions='') {
+  const {code,level,badge,e,tip,summary,goal} = analysis;
+  const key = JSON.stringify([ui.page,shot?.id,shot?.profileId,shot?.duration,shot?.yield,!!shot?.interrupted]);
+  const expanded = ui.analysisKey===key;
+  const icon = `<svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none"
+    stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 4v16h18M6 15c3 0 2-9 5-9s2 6 5 6h5"/></svg>`;
+  const stat = (label, value, jump='', when=null) => {
+    const inner = `<span>${label}</span><strong>${value}</strong>`;
+    return jump && when!=null ? `<button type="button" data-action="analysis-jump" data-jump="${jump}" data-time="${when}"
+      aria-label="${tr('在曲线上定位','Locate on chart')} ${label} ${value}">${inner}</button>` : `<div>${inner}</div>`;
+  };
+  const metrics = e ? `<div class="shot-metrics tabular">
+    ${stat(tr('初滴','First drop'),`${e.drop.toFixed(1)} s`,'drop',e.drop)}
+    ${stat(tr('初滴后时长','After drop'),`${e.span.toFixed(1)} s`)}
+    ${stat(tr('平均杯流','Avg. cup flow'),`${e.average.toFixed(2)} g/s`)}
+    ${stat(tr('峰值压力','Peak pressure'),`${reportValue(e.peak,2)} bar`,'peak',e.peakAt)}
+  </div>` : '';
+  const context = [summary, cupRatio(shot)].filter(Boolean);
+  if (code==='target' && goal && reportValue(shot.yield,1)!==reportValue(goal,1))
+    context.push(`${tr('目标','Target')} ${reportValue(goal,1)} g`);
+  return `<section class="recap-diag-strip shot-report is-${level}" data-result="${code}" data-key="${esc(key)}">
+    <div class="shot-heading">
+      <button type="button" data-action="shot-analysis" aria-expanded="${expanded}" aria-controls="shot-analysis-details">
+        ${icon}<span class="shot-copy">
+          <span class="shot-label"><strong>${tr('本杯分析','Shot analysis')}</strong>
+            <span class="shot-verdict">${esc(badge)}</span></span>
+          <span class="shot-context tabular">${esc(context.join(' · '))}</span>
+        </span>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 7 5 5 5-5"/></svg>
+      </button>
+      ${actions}
+    </div>
+    <div id="shot-analysis-details" ${expanded?'':'hidden'}>
+      ${metrics}
+      <p>${esc(tip)}</p>
+    </div>
+  </section>`;
+}
+
+function analysisAction(el) {
+  const panel = el.closest('.shot-report');
+  if (!panel) return;
+  const chart = ui.page==='history' ? historyChart : extractChart;
+  const reveal = {block:'nearest',inline:'nearest',behavior:'instant'};
+  if (el.dataset.action==='shot-analysis') {
+    const open = el.getAttribute('aria-expanded')!=='true';
+    ui.analysisKey = open ? panel.dataset.key : null;
+    el.setAttribute('aria-expanded', String(open));
+    panel.querySelector('#shot-analysis-details').hidden = !open;
+    if (open) panel.scrollIntoView(reveal);
+  } else if (chart?.onScrub && chart.lastDrawArgs?.samples?.length) {
+    const t = Number(el.dataset.time);
+    if (!Number.isFinite(t)) return;
+    const args = chart.lastDrawArgs;
+    const pt = args.samples.reduce((a,b)=> Math.abs(b.t-t)<Math.abs(a.t-t) ? b : a);
+    chart.scrubT=pt.t;
+    if (args.profileSteps?.[pt.stage]) args.activeStageIndex=pt.stage;
+    chart.onScrub(pt.t);
+    chart.canvas.scrollIntoView(reveal);
+    panel.parentElement.querySelector('.tele-strip-6, #scrub-bar')?.scrollIntoView(reveal);
+    panel.querySelectorAll('[data-jump]').forEach(x=>x.setAttribute('aria-pressed',String(x===el)));
+  }
+  if (chart?.lastDrawArgs && chart.canvas?.isConnected) chart.draw(chart.lastDrawArgs);
 }
 
 function renderExtractPage(state) {
@@ -2006,8 +2107,8 @@ function renderExtractPage(state) {
   let activeStageIdx = Math.max(0, (state.stageIndex || 1) - 1);
   if (isRecap || isStopped) {
     const tRef = scrubPt ? Number(scrubPt.t) : Number(currentLive.elapsed) || 0;
-    const matched = stageDeltas.find((d) => tRef >= d.start && tRef <= d.end);
-    activeStageIdx = matched ? matched.index : Math.max(0, stageDeltas.filter((d) => d.reached).length - 1);
+    const matched = stageDeltas.find((d) => tRef >= d.start && tRef < d.end);
+    activeStageIdx = matched ? matched.index : (stageDeltas.findLast(d=>d.reached)?.index ?? 0);
   }
   const targetInfo = getStageTargetInfo(profile, activeStageIdx + 1, currentLive);
 
@@ -2040,7 +2141,7 @@ function renderExtractPage(state) {
           <div><div id="m-flow" class="param-value flow">${isRecap ? (Number(currentLive.flow) || 0).toFixed(1) : reading(state, currentLive.flow)}<span class="param-unit">mL/s</span></div><div class="param-label">${t(ui.lang, 'flow')}</div></div>
           <div><div id="m-temp" class="param-value temp">${isRecap ? (Number(currentLive.temp) || 0).toFixed(1) : reading(state, currentLive.temp)}<span class="param-unit">°C</span></div><div class="param-label">${t(ui.lang, 'temp')}</div></div>
         </div>
-        <div id="extract-cupflow" class="sub-line tabular">${t(ui.lang, 'cupFlow')} ${isRecap ? (Number(currentLive.cupFlow) || 0).toFixed(1) : reading(state, currentLive.cupFlow, true)} g/s</div>
+        <div id="extract-cupflow" class="sub-line tabular">${t(ui.lang, 'cupFlow')} ${isRecap ? cfCupRate(currentLive.cupFlow) : (reading(state, currentLive.cupFlow, true)==='—'?'—':cfCupRate(currentLive.cupFlow))} g/s</div>
         <div class="bottom-dock">
           <button class="pill-btn" data-action="toggle-extract-fullscreen">${tr('退出大屏', 'Exit Fullscreen')}</button>
           ${isRecap || isStopped ? `<button class="btn-primary" data-action="start-espresso">↻ ${tr('再来一杯', 'Brew again')}</button>` : `<button class="btn-stop" data-action="stop">${t(ui.lang, 'stop')}</button>`}
@@ -2056,7 +2157,7 @@ function renderExtractPage(state) {
   const diagShot = isRecap
     ? ui.recapShot
     : isStopped
-      ? { duration: currentLive.elapsed, dose, yield: actualWeight, targetYield, samples: activeSamples, interrupted: true }
+      ? { duration: state.live.elapsed, dose, yield: state.live.weight, targetYield, samples: activeSamples, interrupted: true }
       : null;
   const diag = diagShot ? analyzeShotDialIn(diagShot, tr) : null;
   const copilot = isRecap ? buildDialInCopilot(ui.copilotTaste, ui.recapShot, state) : null;
@@ -2109,7 +2210,7 @@ function renderExtractPage(state) {
           </div>
           <div class="tele-cell">
             <div class="tele-label"><i class="tele-bar" style="background:var(--cup-flow)"></i>${tr('杯流', 'Cup flow')}</div>
-            <div id="m-cupflow" class="tele-val cupflow">${fmtVal(currentLive.cupFlow, true)}<small>g/s</small></div>
+            <div id="m-cupflow" class="tele-val cupflow">${(fmtVal(currentLive.cupFlow, true)==='—'?'—':cfCupRate(currentLive.cupFlow))}<small>g/s</small></div>
           </div>
           <div class="tele-cell">
             <div class="tele-label"><i class="tele-bar" style="background:var(--temp)"></i>${t(ui.lang, 'temp')}</div>
@@ -2128,12 +2229,7 @@ function renderExtractPage(state) {
 
         ${
           diag
-            ? `<div class="recap-diag-strip is-${diag.level}">
-                <div class="recap-diag-text">
-                  <strong>${esc(diag.badge)}</strong>
-                  <span>· ${esc(diag.summary)}</span>
-                </div>
-                <div class="recap-diag-actions">
+            ? analysisBlock(diag, diagShot, `<div class="recap-diag-actions">
                   ${
                     isRecap && (state.mode !== 'live' || ui.recapShot?.id)
                       ? `<span class="recap-quick-rate">
@@ -2156,8 +2252,7 @@ function renderExtractPage(state) {
                       ? `<button class="recap-pin-btn ${isPinned ? 'is-pinned' : ''}" data-action="v120-pin-ghost" data-id="${esc(ui.recapShot.id)}">${isPinned ? tr('已设参考线 ✓', 'Pinned ✓') : tr('设为参考线 ›', 'Pin ghost ›')}</button>`
                       : ''
                   }
-                </div>
-              </div>`
+                </div>`)
             : ''
         }
         ${
@@ -2197,8 +2292,8 @@ function renderExtractPage(state) {
       <div class="process-status">
         <div class="footer-scale-zone">
           <div class="footer-scale-readout tabular">
-            <span class="footer-scale-tag">${isRecap ? tr('实测', 'Saved') : tr('出液', 'Yield')}</span>
-            <strong id="m-footer-weight">${actualWeight.toFixed(1)}g</strong>
+            <span class="footer-scale-tag">${tr('还差', 'Left')}</span>
+            <strong id="m-footer-weight">${Math.max(0,targetYield-actualWeight).toFixed(1)}g</strong>
           </div>
           <div class="footer-progress-wrap">
             <div class="footer-progress-track"><div id="m-weight-bar" class="footer-progress-fill" style="width:${pct}%"></div></div>
@@ -2265,7 +2360,7 @@ function updateExtractLiveDOM(state) {
   }
   setText('m-delta-label', targetInfo.deltaLabel);
   setHtml('m-flow', `${reading(state, state.live.flow)}<small>mL/s</small>`);
-  setHtml('m-cupflow', `${reading(state, state.live.cupFlow, true)}<small>g/s</small>`);
+  setHtml('m-cupflow', `${(reading(state, state.live.cupFlow, true)==='—'?'—':cfCupRate(state.live.cupFlow))}<small>g/s</small>`);
   setHtml('m-temp', `${reading(state, state.live.temp)}<small>°C</small>`);
   setHtml('m-weight', `${reading(state, state.live.weight, true)}<span>g</span>`);
   setHtml('m-time', `${state.live.elapsed.toFixed(1)}<span>s</span>`);
@@ -2273,9 +2368,9 @@ function updateExtractLiveDOM(state) {
   setText('m-ratio-line', nearGoal ? `✦ ${pct}% · ${tr('即将达成 · 准备移杯', 'Almost there · Prepare cup')}` : `${pct}% · ${tr('粉液比', 'Ratio')} 1 : ${actualRatio}`);
   const summaryBox = document.getElementById('visual-summary-box');
   if (summaryBox) summaryBox.classList.toggle('is-near-goal', nearGoal);
-  setText('m-footer-weight', `${weightVal.toFixed(1)}g`);
+  setText('m-footer-weight', `${Math.max(0,state.targetYield-weightVal).toFixed(1)}g`);
   setText('m-footer-ratio', `${tr('粉液比', 'Ratio')} 1 : ${actualRatio}`);
-  setText('extract-cupflow', `${t(ui.lang, 'cupFlow')} ${reading(state, state.live.cupFlow, true)} g/s`);
+  setText('extract-cupflow', `${t(ui.lang, 'cupFlow')} ${(reading(state, state.live.cupFlow, true)==='—'?'—':cfCupRate(state.live.cupFlow))} g/s`);
 
   const bar = document.getElementById('m-weight-bar');
   if (bar) bar.style.width = `${pct}%`;
@@ -2291,7 +2386,7 @@ function updateExtractLiveDOM(state) {
   if (badge && !state.stale) {
     badge.innerHTML = `<span class="dot pulse"></span><span class="status-text">${t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length)} · ${localize(state.stageName)}</span>`;
   }
-  const activeStageIdx = Math.max(0, (state.stageIndex || 1) - 1);
+  const activeStageIdx = Math.max(0, (state.stageIndex || 1) - 1); cfFollowStage(activeStageIdx);
   setText('extract-stage-label', localize(state.stageName || profile.title));
   setText('extract-stage-count', t(ui.lang, 'stagePrefix', state.stageIndex || 1, profile.steps.length));
   document.querySelectorAll('.stage-card-v13[data-stage-idx]').forEach((card) => {
@@ -2385,6 +2480,7 @@ function refreshProcess(state) {
   const unknown = frame.mode === 'live' && (frame.stale || (isWater && frame.live.waterUnknown));
   const valStr = unknown ? '—' : (frame.mode === 'live' && isWater ? '≈' : '') + amount;
 
+  processReadout(frame,isWater,amount,target,unknown);
   const valueEl = document.getElementById('process-value');
   if (valueEl) valueEl.innerHTML = `${valStr}<span>${unit}</span>`;
   const ratioEl = document.getElementById('steam-ratio-line');
@@ -2699,7 +2795,7 @@ function renderProfilesPage(state) {
                 const isPinned = ui.favoriteSlots.includes(p.id);
                 const stepCount = Array.isArray(p.steps) ? p.steps.length : 0;
                 return `
-        <div class="profile-item profile-item-v13 ${active ? 'active' : ''}" data-action="select-profile" data-id="${esc(p.id)}">
+        <div tabindex="0" class="profile-item profile-item-v13 ${active ? 'active' : ''}" data-action="select-profile" data-id="${esc(p.id)}">
           <div class="profile-thumb">
             ${renderColoredThumbSVG(p, ui.theme)}
           </div>
@@ -2728,24 +2824,27 @@ function renderProfilesPage(state) {
   </main>`;
 }
 
-function renderHistoryPage(state) {
-  if (ui.historyMode === 'steam') return renderSteamHistoryView(ui, esc, tr);
-  if (ui.historyMode === 'insights') return renderInsightsView(state.history, pantry?.records || [], ui, esc, tr, localize);
+function currentHistoryShot(state) {
   const filteredHistory = ui.historyOnlyBest ? state.history.filter((h) => h.rating === 'like') : state.history;
   const displayHistory = filteredHistory.length ? filteredHistory : state.history;
   const shot = displayHistory.find((s) => s.id === ui.selectedShotId) || displayHistory[0];
+  return {shot:historyWithTrace(shot),displayHistory};
+}
+function renderHistoryPage(state) {
+  if (ui.historyMode === 'steam') return renderSteamHistoryView(ui, esc, tr);
+  if (ui.historyMode === 'insights') return renderInsightsView(state.history, pantry?.records || [], ui, esc, tr, localize);
+  const {shot,displayHistory} = currentHistoryShot(state);
   if (!shot)
     return `<main class="page-scroll" style="padding:20px 26px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;"><div class="profile-sub">${tr('暂无可用记录', 'No history available')}</div><div class="segmented"><button class="active" data-action="history-mode" data-mode="espresso">${tr('萃取记录', 'Espresso')}</button><button data-action="history-mode" data-mode="steam">${tr('蒸汽记录', 'Steam')}</button><button data-action="history-mode" data-mode="insights">${tr('统计看板', 'Insights')}</button></div></div></main>`;
-  const ratio = (shot.yield / Math.max(1, shot.dose)).toFixed(1);
-  const dialIn = analyzeShotDialIn(shot, tr);
   const compareShot = ui.compareShotId && ui.compareShotId !== shot.id
-    ? state.history.find((s) => s.id === ui.compareShotId)
+    ? historyWithTrace(state.history.find((s) => s.id === ui.compareShotId))
     : null;
+  const dialIn = analyzeShotDialIn(shot, tr, compareShot);
   const compareMeta = compareShot ? computeShotComparison(shot, compareShot) : null;
   const isPinned = ui.pinnedGhost?.shotId === shot.id;
   const milestones = computeShotMilestones(shot.samples || [], null);
-  const scrub = ui.scrubSample ||
-    shot.samples[shot.samples.length - 1] || {
+  const scrub = (shot.samples?.includes(ui.scrubSample) && ui.scrubSample) ||
+    shot.samples?.at(-1) || {
       t: shot.duration,
       pressure: 0,
       flow: 0,
@@ -2804,7 +2903,7 @@ function renderHistoryPage(state) {
             ${item.rating === 'like' ? `<span class="history-tag-best">${tr('最佳', 'Best')}</span>` : ''}
           </div>
           <div style="font-size:11.5px;color:var(--ink-muted);margin-top:2px;">${beanHistory(item)}</div>
-          <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;" class="tabular">${item.dose}g → ${item.yield}g · ${item.duration}s · ${esc(item.timestamp)}</div>
+          <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;" class="tabular">${historySummary(item)} · ${esc(item.timestamp)}</div>
         </div>
       `,
         )
@@ -2815,25 +2914,20 @@ function renderHistoryPage(state) {
       <div class="history-detail-head">
         <button class="pill-btn sm history-reuse" data-action="brew-again" data-id="${esc(shot.id)}">${tr('复用配方', 'Use recipe')}</button>
         <div style="min-width:0;">
-          <div class="eyebrow">${esc(shot.timestamp)} · ${shot.dose}g → ${shot.yield}g (1:${ratio}) · ${shot.duration}s</div>
+          <div class="eyebrow">${esc(shot.timestamp)} · ${historySummary(shot,true)}</div>
           <h2 class="history-detail-title">${localize(shot.profileTitle)}</h2>
           <div class="bean-history">${beanHistory(shot)}</div>
         </div>
         <div class="history-extra-actions" style="margin-top:0;">
           <button class="pill-btn sm ${ui.showResistance ? 'active' : ''}" data-action="toggle-resistance">${tr('阻力曲线', 'Resistance')}</button>
           <button class="pill-btn sm ${ui.compareShotId === shot.id ? 'active' : ''}" data-action="v120-set-compare" data-id="${esc(shot.id)}">${ui.compareShotId === shot.id ? tr('对比基准 ✓', 'Base ✓') : tr('设为对比杯', 'Compare')}</button>
-          <button class="pill-btn sm ${isPinned ? 'active' : ''}" data-action="v120-pin-ghost" data-id="${esc(shot.id)}">${isPinned ? tr('已设参考线 ✓', 'Pinned ✓') : tr('设为参考线', 'Pin Ghost')}</button>
+          <button class="pill-btn sm ${isPinned ? 'active' : ''}" data-action="v120-pin-ghost" data-id="${esc(shot.id)}">${isPinned ? tr('已设参考线 ✓', 'Pinned ✓') : tr('设为参考线', 'Pin reference')}</button>
           <button class="pill-btn sm ${ui.decentCloud.uploadedIds?.[shot.id] ? 'active' : ''}" data-action="decent-upload-shot" data-id="${esc(shot.id)}" ${ui.decentCloudBusy ? 'disabled' : ''}>${ui.decentCloudBusy ? tr('上传中…', 'Uploading…') : ui.decentCloud.uploadedIds?.[shot.id] ? tr('☁ 已同步 ✓', '☁ Synced ✓') : tr('☁ 上传 Decent', '☁ Decent Cloud')}</button>
           <button class="pill-btn sm" data-action="v120-open-share" data-id="${esc(shot.id)}">↗ ${tr('分享', 'Share')}</button>
         </div>
       </div>
 
-      <div class="recap-diag-strip is-${dialIn.level}" role="status">
-        <div class="recap-diag-text">
-          <strong>${esc(dialIn.badge)}</strong>
-          <span>· ${esc(dialIn.summary)}${dialIn.tip ? ' ' + esc(dialIn.tip) : ''}</span>
-        </div>
-      </div>
+      ${analysisBlock(dialIn, shot)}
       ${
         compareShot && compareMeta
           ? `<div class="compare-pill" style="margin-top:0;">
@@ -2845,12 +2939,7 @@ function renderHistoryPage(state) {
 
       <div class="chart-wrap chart-wrap-v13">
         <div id="scrub-bar" class="history-scrub-head tabular">
-          <span><strong>${scrub.t}s</strong></span>
-          <span style="color:var(--pressure)">${scrub.pressure} bar</span>
-          <span style="color:var(--flow)">${scrub.flow} mL/s</span>
-          <span style="color:var(--temp)">${scrub.temp}°C</span>
-          <span style="color:var(--weight)">${scrub.weight}g</span>
-          <span style="margin-left:auto;color:var(--ink-muted);font-size:11px;">${t(ui.lang, 'historySub')}</span>
+          ${historyReadout(scrub)}
         </div>
         <div class="chart-canvas-host"><canvas id="history-chart"></canvas></div>
         <div class="milestone-bar tabular">
@@ -2888,7 +2977,7 @@ function renderHistoryPage(state) {
         </div>
       </div>
 
-      <textarea id="shot-note-input" data-id="${esc(shot.id)}" class="note-input" placeholder="${t(ui.lang, 'notePlaceholder')}">${esc((ui.noteDraft?.id === shot.id ? ui.noteDraft.text : shot.note) || '')}</textarea>
+      <textarea id="shot-note-input" data-id="${esc(shot.id)}" class="note-input" placeholder="${t(ui.lang, 'notePlaceholder')}">${esc((ui.noteDraft?.id === shot.id ? ui.noteDraft.text : cfFixtureNote(shot)) || '')}</textarea>
       <button class="btn-sec-v13" style="width:100%;justify-content:center;border-color:var(--accent);color:var(--accent);" data-action="save-note" data-id="${esc(shot.id)}">${t(ui.lang, 'saveNote')}</button>
     </aside>
   </main>`;
@@ -3309,7 +3398,7 @@ function renderSettingsPage(state) {
         <div class="setting-row">
           <div>
             <div class="setting-row-title">${tr('一键全量导出 / 导入', 'Export / Restore Workspace')}</div>
-            <div class="setting-row-desc">${tr('包含豆仓库存、豆子专属配方、快捷收藏槽、参考幽灵线与个人偏好，换平板 3 秒无损还原。', 'Includes beans pantry, bound bean recipes, pinned slots, ghost curve & preferences.')}</div>
+            <div class="setting-row-desc">${tr('包含豆仓库存、豆子专属配方、快捷收藏槽、参考线与个人偏好，换平板 3 秒无损还原。', 'Includes beans pantry, bound bean recipes, pinned slots, ghost curve & preferences.')}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="pill-btn sm" data-action="export-workspace">↓ ${tr('导出快照', 'Export')}</button>
@@ -3436,8 +3525,8 @@ function renderQuickControlPanel(state) {
             </div>
             <div class="qp-list">
               <div class="qp-item qp-switch-row">
-                <div class="qp-item-meta"><div class="qp-item-title">${tr('鬼影参考线', 'Ghost Curve')}</div></div>
-                <button type="button" class="toggle ${ui.showGhost ? 'on' : ''}" data-action="toggle-ghost" role="switch" aria-checked="${ui.showGhost}" aria-label="${tr('鬼影参考线', 'Ghost Curve')}"></button>
+                <div class="qp-item-meta"><div class="qp-item-title">${tr('萃取参考线', 'Reference curve')}</div></div>
+                <button type="button" class="toggle ${ui.showGhost ? 'on' : ''}" data-action="toggle-ghost" role="switch" aria-checked="${ui.showGhost}" aria-label="${tr('萃取参考线', 'Reference curve')}"></button>
               </div>
               <div class="qp-item qp-switch-row">
                 <div class="qp-item-meta"><div class="qp-item-title">${tr('粉饼阻力曲线', 'Resistance Curve')}</div></div>
@@ -3818,6 +3907,7 @@ function render() {
     }
   `;
 
+  if (ui.analysisKey && root.querySelector('.shot-report')?.dataset.key !== ui.analysisKey) ui.analysisKey = null;
   if (searchSel && ui.page === 'profiles') {
     const nextSearch = document.getElementById('profile-search-input');
     if (nextSearch) {
@@ -3867,6 +3957,7 @@ function render() {
     sceneAnimator.destroy();
     sceneAnimator = null;
   }
+  enhancePage(state);
   refreshProcess(state);
   const sceneCanvas = document.getElementById('scene-canvas');
   if (sceneCanvas) {
@@ -3879,7 +3970,7 @@ function render() {
             scene: 'water',
             theme: ui.theme,
             active: !s.stale && s.machineState === 'hotwater',
-            dispensed:
+            ml:s.live.waterUnknown || s.stale ? 0 : s.live.waterDispensed, dispensed:
               s.mode === 'live'
                 ? s.live.waterUnknown || s.stale
                   ? '—'
@@ -3904,6 +3995,13 @@ function render() {
           };
         }
         const isRecapHold = ui.page === 'extract' && Boolean(ui.recapShot) && s.machineState !== 'espresso' && !s.stopped;
+        const replay = ui.extractScrub || (isRecapHold && ui.recapShot.samples?.at(-1));
+        if ((isRecapHold || s.stopped?.kind==='espresso') && replay) {
+          return {scene:'brew',held:true,active:false,theme:ui.theme,weight:Number.isFinite(replay.weight)?replay.weight:(ui.recapShot?.yield||0), scaleStale:!Number.isFinite(replay.weight),
+            pressure:replay.pressure,temp:replay.temp,cupFlow:replay.cupFlow,elapsed:replay.t,
+            targetYield:ui.recapShot?.targetYield||s.targetYield,dose:ui.recapShot?.dose||s.dose,
+            scrubbing:Boolean(ui.extractScrub),first:cfFirst(s),track:cfTrack(s)};
+        }
         const recapWeight = ui.extractScrub && Number.isFinite(ui.extractScrub.weight)
           ? ui.extractScrub.weight
           : Number.isFinite(ui.recapShot?.yield)
@@ -3911,7 +4009,7 @@ function render() {
             : s.live.weight;
         return {
           scene: 'brew',
-          held: s.stopped?.kind === 'espresso' || isRecapHold,
+          held: s.stopped?.kind === 'espresso' || isRecapHold, first:cfFirst(s),track:cfTrack(s),
           theme: ui.theme,
           active: s.machineState === 'espresso',
           weight: isRecapHold ? recapWeight : s.live.weight,
@@ -3960,8 +4058,8 @@ function render() {
       let activeStageIdx = Math.max(0, (state.stageIndex || 1) - 1);
       if (isRecap || isStopped) {
         const tRef = ui.extractScrub ? Number(ui.extractScrub.t) : Number(milestones.totalT) || 0;
-        const matched = stageDeltas.find((d) => tRef >= d.start && tRef <= d.end);
-        activeStageIdx = matched ? matched.index : Math.max(0, stageDeltas.filter((d) => d.reached).length - 1);
+        const matched = stageDeltas.find((d) => tRef >= d.start && tRef < d.end);
+        activeStageIdx = matched ? matched.index : (stageDeltas.findLast(d=>d.reached)?.index ?? 0);
       }
 
       const canScrub = (isRecap || isStopped) && chartSamples.length > 1;
@@ -3980,7 +4078,7 @@ function render() {
                 const wVal = Number.isFinite(nearest.weight) ? nearest.weight : 0;
                 const pctVal = chartTargetYield > 0 ? Math.min(100, Math.round((wVal / chartTargetYield) * 100)) : 0;
                 const rVal = (wVal / Math.max(1, doseVal)).toFixed(2);
-                const matched = stageDeltas.find((d) => nearest.t >= d.start && nearest.t <= d.end);
+                const matched = stageDeltas[nearest.stage] ?? stageDeltas.find(d=>nearest.t>=d.start && nearest.t<d.end) ?? stageDeltas.findLast(d=>d.reached);
                 const tInfo = getStageTargetInfo(profile, (matched ? matched.index : activeStageIdx) + 1, nearest);
                 const setHtml = (id, html) => { const node = document.getElementById(id); if (node) node.innerHTML = html; };
                 const setText = (id, text) => { const node = document.getElementById(id); if (node) node.textContent = text; };
@@ -3991,18 +4089,20 @@ function render() {
                 if (dEl) { dEl.innerHTML = `${tInfo.deltaVal}<small>${tInfo.deltaUnit}</small>`; dEl.className = `tele-val ${tInfo.deltaClass}`; }
                 setText('m-delta-label', tInfo.deltaLabel);
                 setHtml('m-flow', `${(Number(nearest.flow) || 0).toFixed(2)}<small>mL/s</small>`);
-                setHtml('m-cupflow', `${(Number(nearest.cupFlow) || 0).toFixed(1)}<small>g/s</small>`);
+                setHtml('m-cupflow', `${cfCupRate(nearest.cupFlow)}<small>g/s</small>`);
                 setHtml('m-temp', `${(Number(nearest.temp) || 0).toFixed(1)}<small>°C</small>`);
                 setHtml('m-time', `${(Number(nearest.t) || 0).toFixed(1)}<span>s</span>`);
                 setHtml('m-weight', `${wVal.toFixed(1)}<span>g</span>`);
                 setText('m-ratio-line', `${pctVal}% · ${tr('粉液比', 'Ratio')} 1 : ${rVal}`);
-                setText('m-footer-weight', `${wVal.toFixed(1)}g`);
+                setText('m-footer-weight', `${Math.max(0,chartTargetYield-wVal).toFixed(1)}g`);
                 setText('m-footer-ratio', `${tr('粉液比', 'Ratio')} 1 : ${rVal}`);
                 const barEl = document.getElementById('m-weight-bar');
                 if (barEl) barEl.style.width = `${pctVal}%`;
                 const pillEl = document.getElementById('extract-scrub-pill');
                 const pillT = document.getElementById('extract-scrub-t');
                 if (pillEl) pillEl.style.display = 'inline-flex';
+                document.querySelectorAll('.stage-tl-item').forEach((e,i)=>e.classList.toggle('is-active',i===matched?.index));
+                cfFollowStage(matched?.index);
                 if (pillT) pillT.textContent = `${(Number(nearest.t) || 0).toFixed(1)}s`;
               },
             }
@@ -4027,9 +4127,9 @@ function render() {
     }
   } else if (ui.page === 'history' && ui.historyMode === 'espresso') {
     const canvas = document.getElementById('history-chart');
-    const shot = state.history.find((s) => s.id === ui.selectedShotId) || state.history[0];
+    const {shot} = currentHistoryShot(state);
     const compareShot = ui.compareShotId && ui.compareShotId !== shot?.id
-      ? state.history.find((s) => s.id === ui.compareShotId)
+      ? historyWithTrace(state.history.find((s) => s.id === ui.compareShotId))
       : null;
     if (canvas && shot?.samples.length) {
       historyChart = new TelemetryChart(canvas, {
@@ -4041,21 +4141,17 @@ function render() {
           ui.scrubSample = nearest;
           const bar = document.getElementById('scrub-bar');
           if (bar && nearest) {
-            bar.innerHTML = `
-              <span><strong>${nearest.t}s</strong></span>
-              <span style="color:var(--pressure)">${nearest.pressure} bar</span>
-              <span style="color:var(--flow)">${nearest.flow} mL/s</span>
-              <span style="color:var(--temp)">${nearest.temp}°C</span>
-              <span style="color:var(--weight)">${nearest.weight}g</span>`;
+            bar.innerHTML = historyReadout(nearest);
           }
         },
       });
       const hMilestones = computeShotMilestones(shot.samples || [], null);
+      if (shot.samples.includes(ui.scrubSample)) historyChart.scrubT = ui.scrubSample.t;
       historyChart.draw({
         samples: shot.samples,
         ghostSamples: compareShot?.samples?.length ? compareShot.samples : [],
         showGhost: Boolean(compareShot?.samples?.length),
-        preinfusionEnd: 6,
+        preinfusionEnd: 0,
         targetYield: shot.yield,
         theme: ui.theme,
         preinfusionLabel: t(ui.lang, 'preinfusionMark', 6),
@@ -4086,6 +4182,7 @@ document.addEventListener('click', async (ev) => {
   if (!el) return;
   const action = el.dataset.action;
 
+  if (action === 'shot-analysis' || action === 'analysis-jump') return analysisAction(el);
   if (action === 'confirm-ok' || action === 'confirm-cancel') {
     const modal = ui.confirmModal;
     ui.confirmModal = null;
@@ -4190,6 +4287,7 @@ document.addEventListener('click', async (ev) => {
   if (action === 'pe-open') {
     ev.stopPropagation();
     ui.profileDetailId = null;
+    cfSelectedStage = el.hasAttribute('data-stage-idx') ? Number(el.dataset.stageIdx) : null;
     const fromStage = el.hasAttribute('data-stage-idx') && ui.page === 'ready';
     const p = curveSession?.draft || (fromStage ? bridge.getActiveProfile()
       : bridge.profiles.find((item) => item.id === el.dataset.id));
@@ -4211,7 +4309,7 @@ document.addEventListener('click', async (ev) => {
         pressure: s.pressure ?? 6,
         flow: s.flow ?? 2,
         temperature: p.temp || 92,
-        seconds: s.duration || 10,
+        seconds: s.duration ?? 10,
       })),
     };
     ui.profileEditorDraft = {
@@ -4226,7 +4324,7 @@ document.addEventListener('click', async (ev) => {
         pressure: Number(s.pressure) || 0,
         flow: Number(s.flow) || 0,
         temperature: Number(s.temperature) || p.temp || 92,
-        seconds: Math.max(1, Number(s.seconds) || 10),
+        seconds: Math.max(0, Number(s.seconds ?? 10)),
       })),
     };
     render();
@@ -4240,6 +4338,7 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'pe-add-step' && ui.profileEditorDraft) {
     const last = ui.profileEditorDraft.steps[ui.profileEditorDraft.steps.length - 1] || {};
+    cfSelectedStage=ui.profileEditorDraft.steps.length;
     ui.profileEditorDraft.steps.push({
       name: `Step ${ui.profileEditorDraft.steps.length + 1}`,
       pump: last.pump || 'pressure',
@@ -4255,11 +4354,15 @@ document.addEventListener('click', async (ev) => {
     const idx = Number(el.dataset.idx);
     if (ui.profileEditorDraft.steps.length > 1 && idx >= 0) {
       ui.profileEditorDraft.steps.splice(idx, 1);
+      cfSelectedStage=Math.min(idx,ui.profileEditorDraft.steps.length-1);
       render();
     }
     return;
   }
   if (['pe-save','pe-export-json'].includes(action) && ui.profileEditorDraft) {
+    if (!ui.profileEditorDraft.steps.some(step => step.seconds>0)) {
+      showToast(tr('至少保留一个有时长的阶段','Include at least one timed stage'));return;
+    }
     const target = Number(ui.profileEditorDraft.target_weight);
     if (!(target >= 10 && target <= 500)) {
       showToast(tr('目标液重应为 10–500 g','Target weight must be 10–500 g'));
@@ -4287,7 +4390,7 @@ document.addEventListener('click', async (ev) => {
         showToast(tr(`第 ${i + 1} 阶段名称不能为空`, `Step ${i + 1} name is required`));
         return;
       }
-      if (!(s.pressure >= 0 && s.pressure <= 12) || !(s.flow >= 0 && s.flow <= 8) || !(s.temperature >= 70 && s.temperature <= 100) || !(s.seconds >= 1 && s.seconds <= 180)) {
+      if (!(s.pressure >= 0 && s.pressure <= 12) || !(s.flow >= 0 && s.flow <= 8) || !(s.temperature >= 70 && s.temperature <= 100) || !((s.seconds >= .1 || (s.seconds===0 && +d.raw?.steps?.[i]?.seconds===0)) && s.seconds <= 180)) {
         showToast(tr(`第 ${i + 1} 阶段参数超出合理范围`, `Step ${i + 1} values out of range`));
         return;
       }
@@ -4377,7 +4480,7 @@ document.addEventListener('click', async (ev) => {
     };
     ui.pinnedGhost = pinned;
     try { localStorage.setItem(PINNED_GHOST_KEY, JSON.stringify(pinned)); } catch {}
-    showToast(tr('已设为下次萃取参考幽灵线', 'Pinned as live extraction ghost curve'));
+    showToast(tr('已设为下次萃取参考线', 'Pinned as live extraction ghost curve'));
     return;
   }
   if (action === 'v120-open-share') {
@@ -5090,23 +5193,22 @@ document.addEventListener('click', async (ev) => {
     ui.quickPanelFocus = null;
     bridge.startHotWater();
   } else if (action === 'select-profile') {
+    if (!bridge.selectProfile(el.dataset.id)) {
+      showToast(bridge.mode === 'demo'
+        ? tr('请检查演示方案，时长须大于 0 秒且不超过 1 小时','Check demo profile. Duration must be positive and at most one hour.')
+        : tr('无法应用，请检查同步状态','Cannot apply. Check sync status'));
+      return;
+    }
     if (ui.assigningSlotIndex !== null) {
       const idx = ui.assigningSlotIndex;
       ui.favoriteSlots[idx] = el.dataset.id;
       ui.assigningSlotIndex = null;
       ui.slotsCustomized = true;
       savePrefs();
-      bridge.selectProfile(el.dataset.id);
-      ui.page = 'ready';
       showToast(t(ui.lang, 'slotAssigned', idx + 1));
-    } else {
-      if (bridge.selectProfile(el.dataset.id) === false) {
-        showToast(tr('无法应用，请检查同步状态','Cannot apply. Check sync status'));
-        return;
-      }
-      ui.page = 'ready';
-      render();
     }
+    ui.page = 'ready';
+    render();
   } else if (action === 'select-shot') {
     ui.selectedShotId = el.dataset.id;
     bridge.loadShot(ui.selectedShotId);
@@ -5149,6 +5251,7 @@ document.addEventListener('click', async (ev) => {
     render();
   } else if (action === 'history-toggle-best') {
     ui.historyOnlyBest = !ui.historyOnlyBest;
+    ui.scrubSample = null;
     render();
   } else if (action === 'reset-extract-scrub') {
     ui.extractScrub = null;
@@ -5585,6 +5688,303 @@ document.addEventListener('pointerdown', () => unlockAudio(), { once: true, pass
 
 applyTheme();
 setupBeans();
+// Only the simulator has future samples. A live shot uses its own scale readings.
+function cfTrack(s) {
+  if (ui.recapShot?.samples) return ui.recapShot.samples;
+  return s.mode==='demo' && s.machineState==='espresso' && s.ghostSamples?.length
+    ? s.ghostSamples : s.samples;
+}
+function cfFirst(s) {
+  return cfTrack(s)?.find(p=>!p.interpolated && cfArrived(p.weight,p.cupFlow))?.t ?? null;
+}
+function processReadout(s,water,amount,target,unknown) {
+  const node=document.getElementById('cf-remaining');
+  if(!node)return;
+  const flow=document.getElementById('cf-live-flow');
+  if(flow) flow.textContent=s.stale || !Number.isFinite(s.live.flow) ? '—' : s.live.flow.toFixed(1);
+  node.textContent=unknown?'—':(water && s.mode==='live'?'≈':'')+Math.max(0,target-amount).toFixed(0);
+  const progress=!unknown && target>0?Math.min(1,Math.max(0,(water?s.live.waterDispensed:s.live.steamElapsed)/target)):0;
+  const ruler=document.getElementById('cf-ruler');
+  if(ruler){
+    ruler.style.setProperty('--progress',progress*100+'%');
+    ruler.setAttribute('aria-valuenow',Math.floor(progress*100));
+    const step=Math.floor(progress*60);
+    if(ruler.dataset.step!==String(step)){
+      ruler.dataset.step=String(step);
+      ruler.querySelectorAll('i').forEach((tick,i)=>tick.classList.toggle('passed',i<=step));
+    }
+    document.getElementById('cf-percent').textContent=unknown?'—':Math.floor(progress*100)+'%';
+  }
+
+}
+function enhancePage(s){
+  refineWorkspace(s);
+  const el=document.querySelector('.steam-col-v13');
+  const busy=['steam','hotwater'].includes(s.machineState);
+  document.body.classList.toggle('cf-process',!!el);
+  document.body.classList.toggle('cf-busy',busy);
+  document.body.classList.toggle('cf-running',s.machineState==='espresso');
+  document.body.classList.toggle('cf-water',!!el && ui.steamTab==='water');
+  if(!el)return;
+  const water=ui.steamTab==='water';
+  const unit=water?'mL':'s';
+  const iconPaths=water?['M5 8h13l-2 11H7z M18 10q8 0 0 6 M6 22h11','M5 3h14l-2 18H7z M7 11h10','M3 8h16l-2 11H6z M19 10q7 1 0 6 M9 6V3m5 3V2']:['M3 9h16q0 11-8 11T3 9 M19 10q7 0 0 6 M6 22h10','M4 7h14l-2 13H6z M18 9q8 1 0 6 M8 4h6','M4 4h14l-1 16H7z M18 7q8 2 0 9 M7 8h10'];
+  el.querySelectorAll('.preset-cards-grid button').forEach((b,i)=>b.insertAdjacentHTML('afterbegin','<svg class="cf-cup" viewBox="0 0 25 25" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="'+iconPaths[i]+'"/></svg>'));
+  if(busy){
+    const preset=el.querySelector('.preset-cards-grid .is-active .scard-name')?.textContent;
+    el.querySelector('.steam-sub-v13').textContent=preset?.replace(/[✓›]/g,'').trim() ||
+      (water?tr('按水量自动停止','Stops at target volume'):tr('按时长自动停止','Stops at the set time'));
+    const icon=water?'M12 3C10 7 5 11 5 15a7 7 0 0 0 14 0c0-4-5-8-7-12ZM9 15q0 3 3 3':'M6 20C0 14 11 11 5 4M12 20C6 14 17 11 11 4M18 20C12 14 23 11 17 4';
+    el.querySelector('.steam-head-v13').insertAdjacentHTML('beforeend','<div class="cf-operation">'+cfIcon(icon,29)+'</div>');
+    let chart=document.createElement('div');chart.className='cf-monitor';
+    chart.innerHTML='<div class="cf-readings"><div><div class="cf-label">'+tr(water?'剩余水量':'剩余时间',water?'Water remaining':'Time remaining')+'</div>'+
+      '<div class="cf-reading"><strong id="cf-remaining"></strong> '+unit+'</div></div>'+
+      '<div class="cf-progress-value"><div class="cf-label">'+tr('完成进度','Progress')+'</div><div class="cf-pct" id="cf-percent"></div></div></div>'+
+      '<div id="cf-ruler" role="progressbar" aria-label="'+tr('完成进度','Progress')+'"><div class="cf-marks">'+
+      Array.from({length:61},(_,i)=>'<i style="height:'+(i%15===0?23:i%3===0?14:7)+'px"></i>').join('')+'</div></div>'+
+      '<div class="cf-ticks">'+[0,25,50,75,100].map(v=>'<span>'+v+'%</span>').join('')+'</div>';
+    const fields=el.querySelector('.slider-card-v13');
+    fields.before(chart);
+    const last=fields.querySelector('.slider-row:last-child');
+    if(water && s.mode==='live'){
+      last.querySelector('.eyebrow').textContent=tr('实时流量','Flow');
+      last.querySelector('.slider-val').innerHTML='<span id="cf-live-flow"></span><span class="param-unit">mL/s</span>';
+    }else if(water){
+      last.querySelector('.eyebrow').textContent=tr('模拟流量','Simulated flow');
+      last.querySelector('.slider-val').innerHTML='14<span class="param-unit">mL/s</span>';
+    }else last.hidden=true;
+  } else {
+    for(const inp of el.querySelectorAll('[data-slider]')){
+      const row=inp.closest('.slider-row'),box=document.createElement('div');
+      box.className='cf-range';inp.before(box);box.append(inp);
+      const button=sign=>{let b=document.createElement('button');b.className='cf-step';b.textContent=sign===1?'+':'−';
+        b.disabled=inp.disabled;b.setAttribute('aria-label',row.querySelector('.eyebrow').textContent+' '+b.textContent);
+        b.onclick=()=>{sign===1?inp.stepUp():inp.stepDown();inp.dispatchEvent(new Event('change',{bubbles:true}))};return b};
+      box.prepend(button(-1));box.append(button(1));
+      let range=document.createElement('span');range.className='cf-minmax';range.innerHTML='<span>'+inp.min+'</span><span>'+inp.max+'</span>';box.append(range);
+      const update=()=>{inp.style.setProperty('--percent',100*(+inp.value-inp.min)/(inp.max-inp.min)+'%')};update();inp.addEventListener('input',update);
+      const field=row.querySelector('.slider-val');
+      field.setAttribute('role','button');field.tabIndex=0;
+      field.onclick=()=>{
+        if(inp.disabled || field.querySelector('input'))return;
+        const edit=document.createElement('input');edit.type='number';edit.className='cf-number';
+        for(let k of ['min','max','step','value'])edit[k]=inp[k];
+        let prev=field.firstChild;prev.replaceWith(edit);edit.focus();edit.select();
+        edit.onblur=()=>{if(edit.value&&edit.checkValidity())inp.value=edit.value;edit.replaceWith(prev);inp.dispatchEvent(new Event('change',{bubbles:true}))};
+        edit.onkeydown=e=>{if(e.key==='Escape')edit.value=inp.value;if(['Enter','Escape'].includes(e.key))edit.blur()};
+      };field.onkeydown=e=>{if(e.key==='Enter'&&e.target===field)field.click()};
+    }
+  }
+}
+let cfSelectedStage=null;
+const cfIcon=(d,size=20)=>'<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="'+d+'"/></svg>';
+const cfBean='M19 4C12-2-4 14 5 20S28 11 19 4ZM18 4c-11 2-3 14-13 16';
+function cfBeanEmpty(count,query,filter){
+  if(count||query.trim()||filter!=='all')return '<p>'+tr('没有匹配的咖啡豆','No matching beans')+'</p>';
+  return '<div class="cf-pantry-empty">'+cfIcon(cfBean,38)+'<strong>'+tr('记录第一包咖啡豆','Your first bag')+'</strong><span>'+
+    tr('记录烘焙日期、余量和常用配方，换豆时一并切换。','Keep roast dates, remaining stock and recipes together.')+
+    '</span><button type="button" class="bean-primary" data-beans="add">＋ '+tr('添加咖啡豆','Add beans')+'</button></div>';
+}
+function cfThemeArt(theme){
+  const dark=theme==='naked', fg=dark?'#f0cc8b':'#a54829',flow=dark?'#88bde0':'#4377a0',press=dark?'#8bccaf':'#51836e';
+  return `<svg viewBox="0 0 330 100" aria-hidden="true" width="100%" height="100%">
+   <defs><linearGradient id="cup-${theme}"><stop stop-color="${dark?'#454340':'#d6c9b8'}"/><stop offset=".4" stop-color="${dark?'#1c1c1e':'#fffcf7'}"/><stop offset="1" stop-color="${dark?'#393836':'#e6dfd3'}"/></linearGradient></defs>
+   <g fill="none" stroke="currentColor" opacity=".18"><path d="M104 12v76 M121 36h195M121 61h195M121 85h195M175 15v70M234 15v70M288 15v70"/></g>
+   <g transform="translate(10 4)"><ellipse cx="39" cy="81" rx="35" ry="4" fill="#160b0021"/>
+   <path d="M64 53C88 43 78 72 59 70" stroke="${dark?'#716959':'#c7b9a4'}" stroke-width="5" fill="none"/>
+   <path d="M9 51H68Q66 80 39 80T9 51Z" fill="url(#cup-${theme})" stroke="currentColor" stroke-opacity=".28"/>
+   <ellipse cx="38" cy="51" rx="29" ry="6" fill="#cf8a47" stroke="${dark?'#656464':'#fff'}" stroke-width="3"/>
+   <ellipse cx="38" cy="51" rx="21" ry="3.5" fill="#773916"/>
+   <path d="M38 19v32" stroke="#a75a2d" stroke-width="2.5"/>
+   <path d="M15 5v10Q16 21 38 21T61 15V5" fill="url(#cup-${theme})" stroke="currentColor" stroke-opacity=".45"/>
+   <path d="M15 7Q38 12 61 7" fill="none" stroke="currentColor" stroke-opacity=".4"/></g>
+   <g fill="none" stroke-width="2.35" stroke-linecap="round">
+   <path stroke="${flow}" d="M121 85C130 83 124 34 140 34H165Q172 34 176 61T203 79Q252 74 310 68"/>
+   <path stroke="${press}" d="M121 85Q132 51 148 51H165C178 51 175 19 196 19Q249 20 310 38"/>
+   <path stroke="${fg}" d="M128 85C200 85 229 59 310 18" stroke-dasharray="3 5"/></g>
+   <circle cx="310" cy="38" r="3.8" fill="${press}"/><circle cx="310" cy="68" r="3.8" fill="${flow}"/></svg>`;
+}
+function cfControls(){
+  for(const button of document.querySelectorAll('.quick-rate-btn')){
+    const title=button.title||button.getAttribute('aria-label');
+    if(title){button.setAttribute('aria-label',title);button.textContent=title}
+  }
+  const $=s=>document.querySelector(s);
+  const quick=$('#quick-control-panel');
+  if(quick){
+    const backdrop=document.createElement('div');
+    backdrop.className='cf-quick-backdrop';
+    backdrop.setAttribute('aria-hidden','true');
+    quick.before(backdrop);
+    quick.setAttribute('aria-modal','true');
+    for(const e of document.querySelectorAll('#app > :is(header,.subbar-v13,main)'))e.inert=true;
+  }
+  const lock=$('.topbar [data-action=toggle-recipe-lock]');
+  if(lock){
+    lock.innerHTML=cfIcon('M5 10h14v11H5z M12 14v3 '+(ui.recipeLocked?'M8 10V7a4 4 0 0 1 8 0v3':'M8 10V7a4 4 0 0 1 8-1'));
+    lock.setAttribute('aria-label',lock.title);lock.setAttribute('aria-pressed',String(ui.recipeLocked));
+  }
+  const back=$('.topbar-back');
+  if(back){
+    const name=({history:tr('历史记录','History'),profiles:tr('方案库','Profiles'),settings:tr('设置','Settings')})[ui.page];
+    if(name)$('.brand-title').textContent=name;
+  }
+  const bean=$('.subbar-bean');
+  if(bean)bean.insertAdjacentHTML('afterbegin',cfIcon(cfBean,19));
+  const queue=$('[data-action=toggle-queue-menu]');
+  if(queue){
+    queue.setAttribute('aria-expanded',String(!!ui.queueMenuOpen));
+    const drawer=$('.queue-drawer-v13');
+    if(drawer){
+      const box=queue.getBoundingClientRect();
+      drawer.style.top=box.bottom+7+'px';drawer.style.left=Math.max(10,Math.min(box.left,innerWidth-drawer.offsetWidth-10))+'px';
+    }
+  }
+  const history=$('.subbar-right [data-page=history]');
+  if(history)history.insertAdjacentHTML('afterbegin',cfIcon('M3 10a9 9 0 1 1 1 7M3 5v5h5M12 7v5l4 2',18));
+  for(const el of document.querySelectorAll('.settings-body button.toggle')){
+    const title=el.closest('.setting-row')?.querySelector('.setting-row-title')?.textContent;
+    if(title)el.setAttribute('aria-label',title);
+    el.setAttribute('role','switch');el.setAttribute('aria-checked',String(el.classList.contains('on')));
+  }
+}
+function refineWorkspace(s){
+  const $=sel=>document.querySelector(sel);
+  document.body.dataset.page=ui.page;
+  document.documentElement.lang=ui.lang==='zh'?'zh-Hans':ui.lang==='zh-TW'?'zh-Hant':'en';
+  cfControls();
+  cfStageNavigation();
+  cfPlaceStageNames();
+  if(ui.page==='ready'){
+    if(s.mode==='demo' && isServiceProfile(bridge.getActiveProfile())){
+      const button=$('[data-action=start-espresso] span');
+      if(button)button.textContent=tr('模拟运行方案','Simulate profile');
+      const status=$('.plan-curve-note');
+      if(status)status.textContent=tr('仅演示曲线，不计入咖啡历史','Trace only · excluded from shot history');
+    }
+    const note=$('.plan-curve-note'),p=bridge.getActiveProfile();
+    if(note&&!curveSession&&!isServiceProfile(p)&&bridge.profiles.some(x=>x.id===p.id)){
+      const btn=document.createElement('button');
+      btn.type='button';btn.className='cf-info';btn.dataset.action='profile-detail';btn.dataset.id=p.id;
+      btn.innerHTML=cfIcon('M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5M12 8h.01',19)+tr('方案详情','Profile details');
+      note.replaceWith(btn);
+    }
+    const name=$('.topbar-profile-name');
+    if(name&&ui.lang==='en'&&name.scrollHeight>name.clientHeight+1)
+      name.closest('.topbar-v13')?.classList.add('cf-wide-name');
+    const info=$('.cf-info')||$('.plan-curve-note');
+    if(info&&name&&(name.scrollHeight>name.clientHeight+1||name.scrollWidth>name.clientWidth+1)){
+      const full=document.createElement('span');
+      full.className='cf-profile-full';full.textContent=name.textContent;
+      if(info.matches('.cf-info')){
+        info.title=tr('方案详情','Profile details');
+        info.setAttribute('aria-label',info.title+' · '+full.textContent);
+        info.replaceChildren(info.firstElementChild,full);
+      }else info.prepend(full);
+    }
+    const summary=$('.subbar-status-meta');
+    if(summary&&!summary.textContent.trim().includes(tr('余豆','Stock')))summary.remove();
+    else if(summary)summary.replaceChildren(summary.lastElementChild);
+  }
+  if(ui.page==='settings'){
+    const icons=['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 3v18M12 7l4 5-4 5',
+      'M4 9q8-7 16 0M7 13q5-5 10 0M10 17q2-2 4 0M12 20h.01',
+      'M3 6h5m4 0h9M3 18h11m4 0h3M10 4a2 2 0 1 0 .01 4A2 2 0 0 0 10 4M16 16a2 2 0 1 0 .01 4A2 2 0 0 0 16 16',
+      'M12 3a9 9 0 1 0 .01 18A9 9 0 0 0 12 3M12 7v5l4 2','M12 3a9 9 0 1 0 .01 18A9 9 0 0 0 12 3M12 11v5M12 8h.01'];
+    document.querySelectorAll('.settings-nav-item').forEach((b,i)=>{
+      b.setAttribute('aria-pressed',String(b.classList.contains('active')));
+      if(icons[i])b.insertAdjacentHTML('afterbegin',cfIcon(icons[i]));
+    });
+    for(const card of document.querySelectorAll('.theme-card')){
+      card.querySelector('.theme-preview-box').innerHTML=cfThemeArt(card.dataset.theme);
+      card.setAttribute('aria-pressed',String(card.classList.contains('active')));
+    }
+    const bean=$('.settings-bean-btn span');
+    if(bean){bean.textContent=bean.textContent.replace('☕','').trim();bean.insertAdjacentHTML('afterbegin',cfIcon(cfBean))}
+  }
+  if(ui.profileEditorOpen&&cfSelectedStage!==null){
+    const card=document.querySelectorAll('.pe-step-card')[cfSelectedStage];
+    if(card){
+      card.setAttribute('aria-current','true');
+      const body=$('.profile-editor-body');
+      if(card.getBoundingClientRect().bottom>body.getBoundingClientRect().bottom-8)
+        body.scrollTop+=card.getBoundingClientRect().top-body.getBoundingClientRect().top-14;
+    }
+  }
+}
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&ui.queueMenuOpen){ui.queueMenuOpen=false;render();return}
+  if(e.target.matches?.('.profile-item')&&['Enter',' '].includes(e.key)){
+    e.preventDefault();e.target.click();
+  }
+});
+document.addEventListener('click',e=>{
+  if(ui.queueMenuOpen&&!e.target.closest('.queue-drawer-v13,[data-action=toggle-queue-menu]')){
+    ui.queueMenuOpen=false;document.querySelector('.queue-drawer-v13')?.remove();
+    document.querySelector('[data-action=toggle-queue-menu]')?.setAttribute('aria-expanded','false');
+  }
+},true);
+
+function cfFixtureNote(shot){
+  // Only localize the untouched fixture text. Never translate or overwrite an edited tasting note.
+  const rows={
+    'shot-103':['白桃与茉莉香气清晰，尾韵干净甜感足。','White peach and jasmine with a clean, sweet finish.'],
+    'shot-102':['柑橘酸质明亮，茶感丝滑。','Bright citrus acidity and a silky tea-like finish.'],
+    'shot-101':['做拿铁很稳，黑巧坚果调性突出。','Dark chocolate and toasted nuts. Works well in a latte.']
+  };
+  const row=rows[shot.id];
+  return row&&row[0]===shot.note ? tr(...row) : shot.note;
+}
+
+function cfPlaceStageNames(){
+  for(const host of document.querySelectorAll('.plan-curve-labels')){
+    const width=host.clientWidth;if(!width)continue;
+    const tags=[...host.querySelectorAll('.plan-stage-lbl')].map(el=>({el,x:el.offsetLeft,w:el.offsetWidth}));
+    let right=-10;
+    for(const {el,x,w} of tags){
+      let left=Math.max(right+7,x);
+      // A compact number may shift by a few px. Never place it over the next stage.
+      if(left-x>8||left+w>width-1)el.hidden=true;
+      else{el.style.marginLeft=(left-x)+'px';right=left+w}
+    }
+  }
+}
+function cfStageNavigation(){
+  const strip=document.querySelector('.stage-cards-grid.is-scrollable');
+  if(!strip || strip.scrollWidth<=strip.clientWidth+1)return;
+  const head=strip.closest('.stages-section-v13').querySelector('.stages-head-v13');
+  const nav=document.createElement('span');nav.className='cf-stage-pager';
+  const arrows=[-1,1].map(dir=>{
+    const b=document.createElement('button');b.type='button';b.dataset.cfPage=dir;
+    b.innerHTML=cfIcon(dir<0?'M15 5l-7 7 7 7':'M9 5l7 7-7 7');
+    b.setAttribute('aria-label',dir<0?tr('上一组阶段','Previous stages'):tr('下一组阶段','Next stages'));
+    b.onclick=()=>{
+      const stride=strip.children[1].offsetLeft-strip.children[0].offsetLeft;
+      strip.scrollLeft+=dir*Math.max(1,Math.floor(strip.clientWidth/stride))*stride;
+      update();
+    };
+    nav.append(b);return b;
+  });
+  function update(){
+    arrows[0].disabled=strip.scrollLeft<1;
+    arrows[1].disabled=strip.scrollLeft+strip.clientWidth>=strip.scrollWidth-1;
+  }
+  strip.addEventListener('scroll',update,{passive:true});
+  const status=head.lastElementChild;
+  if(status&&status!==head.firstElementChild)nav.prepend(status);
+  head.append(nav);update();
+  strip.dataset.active=String([...strip.children].findIndex(el=>el.classList.contains('is-active')));
+}
+function cfFollowStage(idx){
+  const strip=document.querySelector('.stage-cards-grid.is-scrollable');
+  if(!strip||strip.dataset.active===String(idx)||!strip.children[idx])return;
+  strip.dataset.active=String(idx);
+  const card=strip.children[idx];
+  const x=card.offsetLeft-strip.children[0].offsetLeft;
+  if(x<strip.scrollLeft||x+card.offsetWidth>strip.scrollLeft+strip.clientWidth)
+    strip.scrollLeft=x-(strip.clientWidth-card.offsetWidth)/2;
+}
+
 bridge.init(false).then(async () => {
   if (bridge.mode === 'live') {
     const kv = await bridge.loadKv('prefs');
@@ -5715,10 +6115,10 @@ function bindPlanCurveDrag() {
     const rect = svg.getBoundingClientRect();
     const maxY = Number(svg.dataset.maxY) || 10;
     const totalDur = Number(svg.dataset.totalDur) || 30;
-    const padL = (34 / 560) * rect.width;
-    const padR = (38 / 560) * rect.width;
-    const padT = (22 / 160) * rect.height;
-    const padB = (22 / 160) * rect.height;
+    const padL = (34 / 640) * rect.width;
+    const padR = (38 / 640) * rect.width;
+    const padT = (24 / 224) * rect.height;
+    const padB = (22 / 224) * rect.height;
     const plotW = Math.max(10, rect.width - padL - padR);
     const plotH = Math.max(10, rect.height - padT - padB);
 
@@ -5727,7 +6127,7 @@ function bindPlanCurveDrag() {
     if (!step) return;
     const isValueDrag = Boolean(stepG);
     const startX = ev.clientX;
-    const startDur = Math.max(1, Number(step.duration) || 1);
+    const startDur = step.duration;
 
     const onMove = (me) => {
       if (me.pointerId !== ev.pointerId || session !== curveSession) return;
@@ -5747,7 +6147,7 @@ function bindPlanCurveDrag() {
       } else {
         const dx = me.clientX - startX;
         const dSec = Math.round((dx / plotW) * totalDur);
-        step.duration = Math.max(2, Math.min(60, startDur + dSec));
+        step.duration = Math.max(.5, Math.min(180, startDur + dSec));
         if (tip) {
           tip.style.display = 'block';
           tip.style.left = `${Math.max(24, Math.min(rect.width - 110, me.clientX - rect.left - 36))}px`;
@@ -5865,7 +6265,7 @@ function renderProfileDetailModal(profileId) {
         <span>${tr('初始水温', 'Temp')}: <strong style="color:var(--ink);">${p.temp.toFixed(1)}°C</strong></span>
         <span>${tr('峰值压力', 'Peak')}: <strong style="color:var(--ink);">${p.peakPressure.toFixed(1)} bar</strong></span>
       </div>
-      <div style="height:142px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 0;">
+      <div class="cf-detail-plot" style="height:142px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 0;">
         ${renderPlanProfileSVG(p, ui.theme, ui.lang, p.yield || 36, localize, false)}
       </div>
       <div style="display:flex;flex-direction:column;gap:6px;">

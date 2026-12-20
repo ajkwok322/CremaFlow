@@ -1,105 +1,96 @@
+import { cfArrived } from './chart.js';
 // CremaFlow v1.2.0 — Dial-in Diagnostics, Shot Comparison, Coffee Insights & Share Card
 
-export function analyzeShotDialIn(shot, tr = (zh) => zh) {
-  if (!shot || !Number.isFinite(shot.duration) || shot.duration <= 0) {
-    return {
-      level: 'info',
-      badge: tr('无诊断数据', 'No diagnostics'),
-      summary: tr('该记录缺少完整的萃取时长或样本数据。', 'Missing extraction duration or telemetry samples.'),
-      tip: '',
-    };
-  }
-  const samples = Array.isArray(shot.samples) ? shot.samples : [];
-  const dur = Number(shot.duration) || 0;
-  const dose = Number(shot.dose) || 18;
-  const actualYield = Number(shot.yield) || 0;
-  const targetYield = Number(shot.requestedYield || shot.targetYield || 0);
-  const issues = [];
-  let channelTime = null;
-
-  // Detect channeling after initial 6s preinfusion: sharp pressure drop + flow spike
-  for (let i = 1; i < samples.length; i++) {
-    const prev = samples[i - 1];
-    const cur = samples[i];
-    if (!Number.isFinite(cur?.t) || cur.t < 6) continue;
-    const dt = Math.max(0.2, cur.t - (prev?.t ?? cur.t - 1));
-    const dP = ((Number(cur.pressure) || 0) - (Number(prev?.pressure) || 0)) / dt;
-    const dF = ((Number(cur.flow) || 0) - (Number(prev?.flow) || 0)) / dt;
-    if (dP <= -1.5 && dF >= 0.8 && (Number(prev?.pressure) || 0) >= 4) {
-      channelTime = Math.round(cur.t);
-      break;
+// Diagnostics live in the insights module so history, the recap and share cards agree.
+// Keep machine inlet flow (mL/s) separate from gravimetric cup flow (g/s).
+function cupEvidence(shot) {
+  const samples = Array.isArray(shot?.samples) ? shot.samples : [];
+  const duration = shot?.duration, grams = shot?.yield;
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(grams) || grams <= 0 ||
+      samples.length < 3 || samples[0]?.t > 1 || Math.abs(samples.at(-1)?.t - duration) > 1) return null;
+  // A partial trace cannot tell us where the first drop was. Reject gaps around wetting.
+  let drop=null, peak=null, peakAt=null, low=null, mid=null, high=null;
+  for (let i=0; i<samples.length; i++) {
+    const sample=samples[i], t=sample?.t;
+    if (!Number.isFinite(t) || t<0 || (i && (t<samples[i-1].t || t-samples[i-1].t>2))) return null;
+    if (sample.interpolated) continue;
+    const {weight,cupFlow,pressure}=sample;
+    if (drop==null && cfArrived(Number.isFinite(weight)?weight:0,Number.isFinite(cupFlow)?cupFlow:0)) drop=t;
+    if (Number.isFinite(pressure) && pressure>(peak??0)) {
+      peak=pressure;
+      peakAt=t;
+    }
+    // Equal mass intervals avoid counting wetting and the final drips as part of the trend.
+    if (Number.isFinite(weight)) {
+      if (low==null && weight>=.1*grams) low=t;
+      if (mid==null && weight>=.5*grams) mid=t;
+      if (high==null && weight>=.9*grams) high=t;
     }
   }
+  if (drop==null || drop>=duration) return null;
+  const span = duration-drop;
+  const halves = low!=null && mid!=null && high!=null && mid-low>=1 && high-mid>=1
+    ? [.4*grams/(mid-low),.4*grams/(high-mid)] : null;
+  return {drop, span, average:grams/span, peak, peakAt, halves};
+}
 
-  if (channelTime !== null) {
-    issues.push({
-      level: 'warn',
-      badge: tr(`疑似通道 · ${channelTime}s`, `Channeling · ${channelTime}s`),
-      summary: tr(
-        `约 ${channelTime}s 出现压力骤降伴随流速突增，粉饼可能存在通道。`,
-        `Pressure drop with flow spike around ${channelTime}s suggests channeling.`,
-      ),
-      tip: tr('建议：加强布粉均匀度或微调压粉水平，下次观察是否消除。', 'Tip: Improve WDT/distribution and level tamping.'),
-    });
+export function analyzeShotDialIn(shot, tr = (zh) => zh, reference = null) {
+  const grams = shot?.yield, duration = shot?.duration;
+  const goal = [shot?.requestedYield,shot?.targetYield].find(x=>Number.isFinite(x) && x>0);
+  const valid = Number.isFinite(grams) && grams >= 0 && Number.isFinite(duration) && duration > 0;
+  const e = cupEvidence(shot);
+  const summary = valid ? `${duration.toFixed(1)} s · ${grams.toFixed(1)} g` : tr('记录不完整','Incomplete record');
+  const result = (code,badge,tip,level='info') => ({code,badge,tip,level,summary,e,goal});
+  if (shot?.interrupted) return result('stopped',tr('手动停止','Stopped manually'),
+    tr('仅记录停止前的数据。请用完整萃取判断是否需要调磨。','This shot ended early. Use a completed shot to assess the grind.'));
+  if (valid && grams===0) return result('empty',tr('未记录出液','No yield recorded'),
+    tr('请检查秤的连接、去皮和杯子位置，再核对出液。','Check the scale connection, tare and cup position before judging flow.'));
+  if (!valid || !e) return result('limited',tr('数据不足','Limited data'),
+    tr('缺少连续的出液记录，无法判断流速。请核对秤和曲线是否同步。','Flow cannot be assessed. Check scale and chart sync for missing data.'));
+  if (shot.simulatedGoal) return result('simulation',tr('模拟出液','Simulated yield'),
+    tr('方案未指定目标液重。这里的出液量和杯流仅用于演示。','No target weight is set. Yield and cup flow are simulated for this demo.'));
+
+  const delta = goal ? grams-goal : null;
+  const diff = delta == null ? '' : Math.abs(delta).toFixed(1);
+  // The tolerance only describes closeness to the stored mass. It never rates taste.
+  if (delta < -.5) return result('shortfall',tr(`少 ${diff} g`,`${diff} g short`),
+    tr(`目标 ${goal.toFixed(1)} g。先核对停机条件和秤读数，再比较同方案的出液速度。`,
+       `Target ${goal.toFixed(1)} g. Check stop conditions and the scale before comparing flow.`),'warn');
+  if (delta > .5) return result('overshoot',tr(`多 ${diff} g`,`${diff} g over`),
+    tr(`目标 ${goal.toFixed(1)} g。观察停泵后杯重是否继续增加，再检查停机补偿。`,
+       `Target ${goal.toFixed(1)} g. Check for weight gain after pump stop before adjusting the cutoff.`),'warn');
+
+  // A profile's programmed maximum duration is not the expected time to reach yield.
+  const other = reference && !reference.interrupted && !reference.simulatedGoal && reference.id !== shot.id && shot.profileId &&
+    reference.profileId === shot.profileId && Number.isFinite(shot.dose) && shot.dose>0 &&
+    Math.abs(shot.dose-reference.dose)<=.5 && Math.abs(grams-reference.yield)<=1 ? cupEvidence(reference) : null;
+  if (other) {
+    const gain = (e.average / other.average - 1) * 100;
+    const shift = e.drop - other.drop;
+    const direction = gain < 0 ? tr('偏慢','slower') : tr('偏快','faster');
+    const label = Math.abs(gain)<1 ? tr('均速相近','Similar rate') :
+      tr(`较对比杯${direction} ${Math.abs(gain).toFixed(0)}%`,`${Math.abs(gain).toFixed(0)}% ${direction}`);
+    const first = Math.abs(shift)<.1 ? tr('初滴时间相同','Same first drop time') :
+      tr(`初滴比对比杯${shift>0?'晚':'早'} ${Math.abs(shift).toFixed(1)} s`,
+         `First drop ${Math.abs(shift).toFixed(1)} s ${shift>0?'later':'earlier'}`);
+    const advice = gain < -10 ? tr('若口感偏苦，下杯可略调粗研磨。','If bitter, try a slightly coarser grind.') :
+      gain > 10 ? tr('若口感偏酸，下杯可略调细研磨。','If sour, try a slightly finer grind.') :
+      tr('先保持研磨，比较前后杯的风味。','Keep the grind and compare taste.');
+    return result('compared',label,`${first} · ${advice}`);
   }
-
-  if (shot.interrupted) {
-    issues.push({
-      level: 'info',
-      badge: tr('手动提前停止', 'Manually Stopped'),
-      summary: tr(
-        `在 ${dur.toFixed(0)}s 手动停机，实际产出 ${actualYield.toFixed(1)}g。`,
-        `Manually stopped at ${dur.toFixed(0)}s with ${actualYield.toFixed(1)}g yield.`,
-      ),
-      tip: tr('如需复现，可将目标液重设为当前产出或微调研磨度。', 'Adjust target yield or grind if repeating this shot.'),
-    });
-  } else if (dur < 22 && actualYield >= dose * 1.4) {
-    issues.push({
-      level: 'warn',
-      badge: tr('流速偏快', 'Running Fast'),
-      summary: tr(
-        `仅 ${dur.toFixed(0)}s 即达到 ${actualYield.toFixed(1)}g，粉饼阻力偏小。`,
-        `Reached ${actualYield.toFixed(1)}g in ${dur.toFixed(0)}s — low puck resistance.`,
-      ),
-      tip: tr('建议：研磨调细 1–2 格，或增加粉量 +0.5g。', 'Tip: Grind 1–2 steps finer, or increase dose by +0.5g.'),
-    });
-  } else if (dur > 38 && actualYield > 0) {
-    issues.push({
-      level: 'warn',
-      badge: tr('流速偏慢', 'Running Slow'),
-      summary: tr(
-        `耗时 ${dur.toFixed(0)}s 产出 ${actualYield.toFixed(1)}g，阻力偏高易过萃。`,
-        `Took ${dur.toFixed(0)}s for ${actualYield.toFixed(1)}g — high resistance.`,
-      ),
-      tip: tr('建议：研磨调粗 1–2 格，或减少粉量 -0.5g。', 'Tip: Grind 1–2 steps coarser, or reduce dose by -0.5g.'),
-    });
+  let tip = tr('在历史中选择同方案的对比杯，核对初滴时间和出液速度。','Compare a similar shot in History to check first drop and cup flow.');
+  if (reference) {
+    tip = tr('请选择同方案、相近粉量和出液量的完整记录对比。','Compare completed shots with the same profile and similar dose and yield.');
+  } else if (e.halves) {
+    const [early,late]=e.halves, shift=late/early;
+    const prefix = tr(`前段 ${early.toFixed(2)} → 后段 ${late.toFixed(2)} g/s。`,
+      `Early ${early.toFixed(2)} → late ${late.toFixed(2)} g/s. `);
+    tip = prefix + (shift<.9 ? tr('后段减速，先核对方案是否设有降流或降压。','Flow slowed. Check for a programmed taper.') :
+      shift>1.1 ? tr('后段加速，结合压力曲线核对升流是否符合方案。','Flow rose. Check the pressure trace against the profile.') :
+      tr('前后段均速接近，口感满意时可设为参考线。','Rates are similar. Taste before pinning this shot.'));
   }
-
-  if (targetYield > 0 && Math.abs(actualYield - targetYield) > 3.5 && !shot.interrupted) {
-    const diff = (actualYield - targetYield).toFixed(1);
-    issues.push({
-      level: 'info',
-      badge: tr('液重偏差', 'Yield Drift'),
-      summary: tr(
-        `实际液重 ${actualYield.toFixed(1)}g 与目标 ${targetYield.toFixed(1)}g 偏差 ${Number(diff) > 0 ? '+' : ''}${diff}g。`,
-        `Actual ${actualYield.toFixed(1)}g vs target ${targetYield.toFixed(1)}g (${Number(diff) > 0 ? '+' : ''}${diff}g).`,
-      ),
-      tip: tr('建议检查电子秤连接与停机提前量设置。', 'Check scale connection and stop-at-weight offset.'),
-    });
-  }
-
-  if (issues.length) return issues[0];
-
-  const ratio = (actualYield / Math.max(1, dose)).toFixed(1);
-  return {
-    level: 'ok',
-    badge: tr('萃取均衡 ✓', 'Balanced Shot ✓'),
-    summary: tr(
-      `${dur.toFixed(0)}s 产出 ${actualYield.toFixed(1)}g（粉液比 1:${ratio}），压力与流速曲线平稳。`,
-      `${dur.toFixed(0)}s for ${actualYield.toFixed(1)}g (1:${ratio}), steady pressure & flow.`,
-    ),
-    tip: tr('可点击「设为参考线」作为下次萃取基准。', 'Pin as Live Ghost to benchmark future shots.'),
-  };
+  return goal ? result('target',tr('出液达标','On target'),tip,'ok') :
+    result('recorded',tr('已记录','Recorded'),tip);
 }
 
 export function computeShotComparison(shot, compareShot) {
@@ -174,7 +165,7 @@ export function computeCoffeeInsights(history = [], pantryRecords = [], rangeDay
 
     const bKey = s.beanZh || s.beanEn || '';
     if (bKey) {
-      const bCur = beanMap.get(bKey) || { name: bKey, count: 0, likes: 0, durSum: 0, grind: '' };
+      const bCur = beanMap.get(bKey) || { name: bKey, en:s.beanEn, count: 0, likes: 0, durSum: 0, grind: '' };
       bCur.count++;
       bCur.durSum += Number(s.duration) || 0;
       if (s.rating === 'like') bCur.likes++;
@@ -364,7 +355,7 @@ export function renderInsightsView(history, pantryRecords, ui, esc, tr, localize
             <div class="insights-rank-row">
               <span class="insights-rank-idx">${i + 1}</span>
               <span class="insights-rank-name">${p.titleObj ? localize(p.titleObj) : esc(p.name)}</span>
-              <span class="insights-rank-meta tabular">${p.count} ${tr('杯', 'shots')} · ${p.avgDuration}s</span>
+              <span class="insights-rank-meta tabular">${p.count} ${tr('杯', p.count===1?'shot':'shots')} · ${p.avgDuration}s</span>
             </div>`,
                 )
                 .join('')
@@ -381,8 +372,8 @@ export function renderInsightsView(history, pantryRecords, ui, esc, tr, localize
                   (b, i) => `
             <div class="insights-rank-row">
               <span class="insights-rank-idx">${i + 1}</span>
-              <span class="insights-rank-name">${esc(b.name)}${b.grind ? ` <small class="insights-grind-tag">${tr('研磨', 'Grind')} ${esc(b.grind)}</small>` : ''}</span>
-              <span class="insights-rank-meta tabular">${b.count} ${tr('杯', 'shots')} · ${b.avgDuration}s</span>
+              <span class="insights-rank-name">${esc(ui.lang==='en' && b.en ? b.en : tr(b.name,b.name))}${b.grind ? ` <small class="insights-grind-tag">${tr('研磨', 'Grind')} ${esc(b.grind)}</small>` : ''}</span>
+              <span class="insights-rank-meta tabular">${b.count} ${tr('杯', b.count===1?'shot':'shots')} · ${b.avgDuration}s</span>
             </div>`,
                 )
                 .join('')

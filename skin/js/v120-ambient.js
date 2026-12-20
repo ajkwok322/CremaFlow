@@ -21,7 +21,7 @@ export function parseImportedProfileJson(rawText) {
     const pressure = Math.min(12, Math.max(0, Number(s?.pressure) || 0));
     const flow = Math.min(8, Math.max(0, Number(s?.flow) || 0));
     const temperature = Math.min(100, Math.max(70, Number(s?.temperature) || 92));
-    const seconds = Math.min(180, Math.max(1, Number(s?.seconds) || 10));
+    const seconds = Math.min(180, Math.max(0, Number(s?.seconds ?? 10)));
     return {
       ...s,
       name: String(s?.name || `Step ${idx + 1}`).trim() || `Step ${idx + 1}`,

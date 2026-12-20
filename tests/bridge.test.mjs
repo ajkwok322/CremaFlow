@@ -599,3 +599,11 @@ test('a merged workflow with a stale ID displays the new curve title', async () 
   await bridge.refreshProfiles();
   assert.equal(bridge.getActiveProfile().title.en, 'New copy');
 });
+
+test('history keeps the original workflow yield, never the currently active one', () => {
+  const b = setup();
+  const shot = b.shot({ id:'archive', workflow:wf() });
+  b.state.targetYield=50;
+  assert.equal(shot.requestedYield,36);
+  assert.equal(b.shot({id:'unknown'}).requestedYield,undefined);
+});

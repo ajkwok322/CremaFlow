@@ -248,7 +248,7 @@ export function renderSteamHistoryView(ui, esc, tr) {
                   <span>${esc(item.timestamp)}</span>
                   <span class="tabular" style="color:var(--accent);">${esc(item.temp)}°C · ${esc(item.flow)} mL/s · ${esc(item.duration)}s</span>
                 </div>
-                ${item.note ? `<div style="font-size:12.5px;color:var(--ink-muted);margin-top:4px;">${esc(item.note)}</div>` : ''}
+                ${item.note ? `<div style="font-size:12.5px;color:var(--ink-muted);margin-top:4px;">${esc(item.id==='steam-demo-1'?tr(item.note,'Silky latte microfoam'):item.id==='steam-demo-2'?tr(item.note,'Thin flat white microfoam'):item.note)}</div>` : ''}
               </div>`,
               )
               .join('')
@@ -291,7 +291,7 @@ export function renderProfileEditorModal(draft, esc, tr) {
                 <label>${tr('压力 (bar)', 'Pressure')}<input type="number" class="settings-num" min="0" max="12" step="0.2" value="${Number(s.pressure || 0)}" data-pe-step="${i}" data-pe-field="pressure" /></label>
                 <label>${tr('流速 (mL/s)', 'Flow')}<input type="number" class="settings-num" min="0" max="8" step="0.1" value="${Number(s.flow || 0)}" data-pe-step="${i}" data-pe-field="flow" /></label>
                 <label>${tr('水温 (°C)', 'Temp')}<input type="number" class="settings-num" min="70" max="100" step="0.5" value="${Number(s.temperature || 92)}" data-pe-step="${i}" data-pe-field="temperature" /></label>
-                <label>${tr('时长 (s)', 'Seconds')}<input type="number" class="settings-num" min="1" max="120" step="1" value="${Number(s.seconds || 10)}" data-pe-step="${i}" data-pe-field="seconds" /></label>
+                <label>${tr('时长 (s)', 'Seconds')}<input type="number" class="settings-num" min="0" max="180" step="0.1" value="${Number(s.seconds ?? 10)}" data-pe-step="${i}" data-pe-field="seconds" /></label>
               </div>
             </div>`,
             )
