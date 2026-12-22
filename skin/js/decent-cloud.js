@@ -1,395 +1,279 @@
-// Decent Espresso Official Cloud API integration (https://decentespresso.com/support/api/)
-// Sign-in uses the OAuth2 Authorization Code flow with PKCE: the password is only ever
-// typed on decentespresso.com's own page. Access and rotating refresh tokens are stored locally.
+// Decaid-managed Decent account & Shot Uploader integration.
+// CremaFlow never handles Decent credentials, runs OAuth flows, or stores access/refresh tokens.
+// - Account status: GET /api/v1/account/decent
+// - Authenticated reads: GET /api/v1/account/proxy/support/api/... with Decaid's injected
+//   read-only account:proxy token (memory-only, only on explicit user action / consent).
+// - Shot uploads: Decaid's shot-upload.reaplugin (status + latest-shot upload only).
+//   Unsupported workflows (arbitrary shot ID upload, manual replacement, skin-side AutoUpload
+//   toggle) remain disabled rather than requesting broader permissions or falling back.
 
-const CLOUD_BASE = 'https://decentespresso.com/support/api';
-export const CLOUD_STORAGE_KEY = 'cremaflow.decentCloud.v1';
+export const LEGACY_CLOUD_STORAGE_KEY = 'cremaflow.decentCloud.v1';
+export const SHOT_UPLOADER_PLUGIN_ID = 'shot-upload.reaplugin';
+const PROXY_TOKEN_META = 'meta[name="reaprime-proxy-token"]';
+const SHOT_URL_RE =
+  /^https:\/\/decentespresso\.com\/(?:shot\/[A-Za-z0-9][A-Za-z0-9-]{0,63}\/(?!\.{1,2}$)(?!.*\.\.)[A-Za-z0-9_.:-]{1,128}|support\/espressomachine\?[^\s"'<>]+)$/;
 
-// OAuth2 client configuration for Decent Espresso. The skin is served from a different
-// address on every tablet, so a small fixed callback page is used as redirect_uri.
-export const OAUTH = {
-  clientId: 'cremaflow',
-  redirectUri: 'https://ajkwok322.github.io/CremaFlow/callback.html',
-  callbackOrigin: 'https://ajkwok322.github.io',
-  authorizeUrl: 'https://decentespresso.com/support/oauth2/authorize',
-  tokenUrl: 'https://decentespresso.com/support/oauth2/token',
-  timeoutMs: 10 * 60 * 1000,
-};
-
-export class OAuthError extends Error {
-  constructor(code, message) {
-    super(message || code);
-    this.name = 'OAuthError';
-    this.code = code;
-  }
-}
-
-export function isDecentTokenExpired({ expiresAt }) {
-  return expiresAt != null && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now());
-}
-
-export function loadDecentCloudPrefs() {
+export function clearLegacyDecentCredentials(storage = globalThis.localStorage) {
+  if (!storage) return false;
+  let cleared = false;
   try {
-    const raw = JSON.parse(localStorage.getItem(CLOUD_STORAGE_KEY) || '{}');
-    const refreshToken = typeof raw.refreshToken === 'string' ? raw.refreshToken.trim() : '';
-    const expired = !refreshToken && isDecentTokenExpired(raw);
-    if (expired) {
-      raw.token = raw.email = raw.name = '';
-      raw.autoUpload = false;
-      raw.expiresAt = null;
-      saveDecentCloudPrefs(raw);
-    }
-    return {
-      expired,
-      refreshToken,
-      expiresAt: raw.expiresAt ?? null,
-      token: typeof raw.token === 'string' ? raw.token.trim() : '',
-      email: typeof raw.email === 'string' ? raw.email : '',
-      name: typeof raw.name === 'string' ? raw.name : '',
-      autoUpload: Boolean(raw.autoUpload),
-      uploadedIds: raw.uploadedIds && typeof raw.uploadedIds === 'object' ? raw.uploadedIds : {},
-    };
-  } catch {
-    return { token: '', refreshToken: '', email: '', name: '', autoUpload: false, uploadedIds: {} };
-  }
-}
-
-export function saveDecentCloudPrefs(prefs) {
-  try {
-    localStorage.setItem(
-      CLOUD_STORAGE_KEY,
-      JSON.stringify({
-        refreshToken: prefs.token ? prefs.refreshToken || '' : '',
-        expiresAt: prefs.expiresAt ?? null,
-        token: prefs.token || '',
-        email: prefs.email || '',
-        name: prefs.name || '',
-        autoUpload: Boolean(prefs.autoUpload),
-        uploadedIds: prefs.uploadedIds || {},
-      }),
-    );
-    return true;
+    const hadLegacy = storage.getItem?.(LEGACY_CLOUD_STORAGE_KEY) != null;
+    storage.removeItem(LEGACY_CLOUD_STORAGE_KEY);
+    cleared = Boolean(hadLegacy);
   } catch {
     return false;
   }
+  return cleared;
 }
 
-function base64url(bytes) {
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-async function sha256Bytes(text) {
-  const data = new TextEncoder().encode(text);
-  if (!globalThis.crypto?.subtle) throw new OAuthError('CRYPTO_UNAVAILABLE');
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return new Uint8Array(digest);
-}
-
-export function randomBytes(length = 32) {
-  const bytes = new Uint8Array(length);
-  if (!globalThis.crypto?.getRandomValues) throw new OAuthError('CRYPTO_UNAVAILABLE');
-  crypto.getRandomValues(bytes);
-  return bytes;
-}
-
-// RFC 7636: code_verifier is 43-128 unreserved characters, code_challenge is
-// base64url(SHA-256(verifier)) without padding.
-export async function createPkcePair(rand = randomBytes) {
-  const verifier = base64url(rand(32)).replace(/[^A-Za-z0-9\-._~]/g, 'a').padEnd(43, 'a').slice(0, 64);
-  const challenge = base64url(await sha256Bytes(verifier));
-  return { verifier, challenge };
-}
-
-export function buildAuthorizeUrl({ state, challenge }, { clientId, redirectUri, authorizeUrl } = OAUTH) {
-  const params = new URLSearchParams({
-    response_type: 'code',
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    state,
-    code_challenge: challenge,
-    code_challenge_method: 'S256',
-  });
-  return `${authorizeUrl}?${params}`;
-}
-
-export async function exchangeOAuthCode(...args) {
-  return (await exchangeSession(...args)).token;
-}
-
-async function exchangeSession(code, codeVerifier, { clientId, redirectUri, tokenUrl } = OAUTH, fetchImpl = fetch) {
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    code,
-    code_verifier: codeVerifier,
-    redirect_uri: redirectUri,
-    client_id: clientId,
-  });
-  return requestSession(tokenUrl, body, fetchImpl);
-}
-
-export async function refreshDecentSession(refreshToken, fetchImpl = fetch) {
-  if (typeof refreshToken !== 'string' || !refreshToken.trim()) {
-    throw Object.assign(new OAuthError('invalid_grant'), { permanent: true });
-  }
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: refreshToken.trim(),
-    client_id: OAUTH.clientId,
-  });
-  const session = await requestSession(OAUTH.tokenUrl, body, fetchImpl);
-  if (!session.refreshToken || session.refreshToken === refreshToken.trim()) {
-    throw Object.assign(new OAuthError('MISSING_ROTATED_TOKEN'), { permanent: true });
-  }
-  return session;
-}
-
-async function requestSession(tokenUrl, body, fetchImpl) {
-  const started = Date.now();
-  const res = await fetchImpl(tokenUrl, {
-    redirect: 'error',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data?.error || !data?.access_token) {
-    // Never surface arbitrary provider text that could echo a submitted credential.
-    const permanentCodes = ['invalid_grant', 'invalid_token', 'invalid_refresh_token', 'access_denied'];
-    const known = [...permanentCodes, 'invalid_client', 'invalid_request', 'temporarily_unavailable', 'server_error'];
-    const code = known.includes(data?.error) ? data.error : res.ok ? 'INVALID_TOKEN' : `HTTP_${res.status}`;
-    const permanent = res.status < 500 && res.status !== 429 && permanentCodes.includes(code);
-    throw Object.assign(new OAuthError(code), { permanent, status: res.status });
-  }
-  if (typeof data.access_token !== 'string' || !data.access_token.trim()) throw new OAuthError('INVALID_TOKEN');
-  let expiresAt = started + 3600_000;
-  if ('expires_in' in data) {
-    const ttl = data.expires_in;
-    if (!['number', 'string'].includes(typeof ttl) || !/^\d+$/.test(String(ttl))) throw new OAuthError('INVALID_EXPIRY');
-    expiresAt = started + Number(ttl) * 1000;
-    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) throw new OAuthError('INVALID_EXPIRY');
-  }
-  const refreshToken = typeof data.refresh_token === 'string' ? data.refresh_token.trim() : '';
-  return { token: data.access_token.trim(), refreshToken, expiresAt };
-}
-
-// Waits for the callback page (redirect_uri) to hand the one-time code back through
-// window.opener.postMessage. Only messages from the callback origin are accepted,
-// and the state must match the one we generated. `popup` may be a getter so the
-// listener can be attached before the popup exists.
-export function waitForOAuthCallback(popup, expectedState, { timeoutMs = OAUTH.timeoutMs, callbackOrigin = OAUTH.callbackOrigin, targetOrigin = globalThis.location?.origin ?? '' } = {}) {
-  const getWindow = () => (typeof popup === 'function' ? popup() : popup);
-  let cancelFn = null;
-  const promise = new Promise((resolve, reject) => {
-    cancelFn = (code) => fail(code);
-    let timer = null;
-    let poll = null;
-    let hello = null;
-    let done = false;
-    const cleanup = () => {
-      done = true;
-      clearTimeout(timer);
-      clearInterval(poll);
-      clearInterval(hello);
-      window.removeEventListener('message', onMessage);
-    };
-    const fail = (code) => {
-      cleanup();
-      reject(new OAuthError(code));
-    };
-    const onMessage = (event) => {
-      if (done || !event.source || event.source !== getWindow() || event.data?.['cremaflow-oauth'] !== 'callback') return;
-      if (event.origin !== callbackOrigin || !event.data || typeof event.data !== 'object') return;
-      const { code, state, error } = event.data;
-      if (!expectedState || state !== expectedState) return fail('STATE_MISMATCH');
-      if (error) return fail('ACCESS_DENIED');
-      if (typeof code !== 'string' || !code) return fail('INVALID_CODE');
-      cleanup();
-      resolve({ code: String(code) });
-    };
-    window.addEventListener('message', onMessage);
-    // Tell the callback page which origin to address its message to. The popup first
-    // lives on decentespresso.com and only later lands on the callback page, so keep
-    // announcing until the code arrives.
-    const announce = () => {
-      const w = getWindow();
-      if (!w || w.closed) return;
-      try {
-        w.postMessage({ 'cremaflow-oauth': 'hello', target: targetOrigin, state: expectedState }, callbackOrigin);
-      } catch {}
-    };
-    hello = setInterval(announce, 300);
-    announce();
-    poll = setInterval(() => {
-      const w = getWindow();
-      if (!w || w.closed) fail('CANCELLED');
-    }, 500);
-    timer = setTimeout(() => fail('TIMEOUT'), timeoutMs);
-  });
-  promise.cancel = () => cancelFn?.('CANCELLED');
-  return promise;
-}
-
-export async function decentOAuthLogin({
-  openPopup = defaultOpenPopup,
-  listen = waitForOAuthCallback,
-  fetchImpl = fetch,
-  pair = null,
-  rand = randomBytes,
-  oauth = OAUTH,
-} = {}) {
-  // Reserve a fresh window while the click still carries user activation.
-  const popup = openPopup('about:blank');
-  if (!popup) throw new OAuthError('POPUP_BLOCKED');
-  let waiting;
+export function getDecaidProxyToken(win = globalThis.window, doc = globalThis.document) {
+  const fromGlobal = typeof win?.__REA_PROXY_TOKEN__ === 'string' ? win.__REA_PROXY_TOKEN__.trim() : '';
+  if (fromGlobal) return fromGlobal;
   try {
-    const pkce = pair || (await createPkcePair(rand));
-    const state = base64url(rand(16));
-    const url = buildAuthorizeUrl({ state, challenge: pkce.challenge }, oauth);
-    if (popup.closed) throw new OAuthError('CANCELLED');
-    waiting = listen(() => popup, state, oauth);
-    waiting.catch(() => {});
-    popup.location.replace(url);
-    const { code } = await waiting;
-    const session = await exchangeSession(code, pkce.verifier, oauth, fetchImpl);
-    const acct = await decentCheckAccount(session.token, fetchImpl).catch((error) => {
-      if (error.status === 401) throw error;
-      return null;
-    });
-    if (isDecentTokenExpired(session)) throw new OAuthError('INVALID_EXPIRY');
-    return { ...session, expired: false, email: acct?.email || '', name: acct?.name || '' };
-  } finally {
-    waiting?.cancel?.();
-    try {
-      popup.close();
-    } catch {}
+    const meta = doc?.querySelector?.(PROXY_TOKEN_META);
+    const fromMeta = typeof meta?.content === 'string' ? meta.content.trim() : '';
+    return fromMeta;
+  } catch {
+    return '';
   }
 }
 
-function defaultOpenPopup(url) {
-  return window.open(
-    url,
-    '_blank',
-    'width=520,height=720,menubar=no,toolbar=no,location=yes,status=no',
+export function sanitizePublicShotUrl(url) {
+  return typeof url === 'string' && SHOT_URL_RE.test(url) ? url : '';
+}
+
+export function createInitialDecentState() {
+  return {
+    checked: false,
+    linked: false,
+    available: false,
+    proxyConsentState: 'idle', // 'idle' | 'granted' | 'denied' | 'unlinked' | 'unavailable' | 'no_token'
+    email: '',
+    name: '',
+    uploader: {
+      checked: false,
+      installed: false,
+      available: false,
+      autoUpload: false,
+      lastUploaded: null,
+      lastUrl: '',
+      recentUploads: [],
+      pausedSerials: [],
+      authenticationPaused: false,
+    },
+    busy: false,
+    error: '',
+  };
+}
+
+export function findRecentUpload(uploaderState, shotId) {
+  if (!shotId || !Array.isArray(uploaderState?.recentUploads)) return null;
+  const id = String(shotId);
+  return (
+    uploaderState.recentUploads.find(
+      (entry) => entry && (String(entry.localId || '') === id || String(entry.id || '') === id),
+    ) || null
   );
 }
 
-export async function decentCheckAccount(token, fetchImpl = fetch) {
-  const res = await fetchImpl(`${CLOUD_BASE}/account`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (data?.error === 'invalid_token') throw Object.assign(new OAuthError('INVALID_TOKEN'), { status: 401 });
-  if (!res.ok || data?.ok === false) {
-    throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status });
-  }
-  return {
-    accountId: data.account_id || data.accountId || '',
-    email: data.email || '',
-    name: data.name || '',
-  };
+export function isShotUploaded(shot, uploaderState) {
+  if (!shot?.id) return false;
+  if (shot.uploadedToDecent) return true;
+  return Boolean(findRecentUpload(uploaderState, shot.id));
 }
 
-export async function decentLogout(token, fetchImpl = fetch) {
-  if (!token) return;
-  const headers = { Authorization: `Bearer ${token}` };
+export function shotUploadActionState({
+  mode,
+  shot,
+  latestShotId,
+  uploader,
+  busy = false,
+} = {}) {
+  if (mode !== 'live') {
+    return { allowed: false, reason: 'demo' };
+  }
+  if (!shot?.id) {
+    return { allowed: false, reason: 'missing_shot' };
+  }
+  if (isShotUploaded(shot, uploader)) {
+    return { allowed: false, reason: 'already_uploaded_no_replace' };
+  }
+  if (!uploader?.checked || !uploader.available) {
+    return { allowed: false, reason: 'uploader_unavailable' };
+  }
+  if (!uploader.installed) {
+    return { allowed: false, reason: 'uploader_missing' };
+  }
+  if (uploader.authenticationPaused) {
+    return { allowed: false, reason: 'auth_paused' };
+  }
+  if (busy) {
+    return { allowed: false, reason: 'busy' };
+  }
+  if (!latestShotId || String(shot.id) !== String(latestShotId)) {
+    return { allowed: false, reason: 'not_latest_shot' };
+  }
+  return { allowed: true, reason: 'ok' };
+}
+
+export function shotUploaderUiUrl(baseUrl) {
+  if (!baseUrl) return '';
+  return `${String(baseUrl).replace(/\/$/, '')}/api/v1/plugins/${SHOT_UPLOADER_PLUGIN_ID}/ui`;
+}
+
+export async function readDecaidAccountStatus(baseUrl, { fetchImpl = fetch } = {}) {
+  if (!baseUrl) return { available: false, linked: false };
   try {
-    await fetchImpl(`${CLOUD_BASE}/logout`, { method: 'POST', headers });
-  } catch {}
-  try {
-    await fetchImpl(`https://decentespresso.com/support/dcamp/api?action=token_revoke`, {
-      body: new URLSearchParams({ token }),
-      redirect: 'error',
-      method: 'POST',
-      headers,
+    const res = await fetchImpl(`${baseUrl}/api/v1/account/decent`, {
+      method: 'GET',
+      cache: 'no-store',
     });
-  } catch {}
+    if (!res.ok) return { available: false, linked: false, status: res.status };
+    const data = await res.json().catch(() => ({}));
+    return {
+      available: true,
+      linked: Boolean(data?.loggedIn),
+      status: res.status,
+    };
+  } catch {
+    return { available: false, linked: false };
+  }
 }
 
-export function buildShotRecordPayload(shot, { profile = null, machineName = 'DE1', serialNumber = '', rawDecaidShot = null } = {}) {
-  // Prefer the exact native Decaid ShotRecord when available
-  if (rawDecaidShot && typeof rawDecaidShot === 'object' && rawDecaidShot.id) {
-    const cloned = JSON.parse(JSON.stringify(rawDecaidShot));
-    if (shot?.note && cloned.annotations) cloned.annotations.espressoNotes = shot.note;
-    if (serialNumber && (!cloned.machine || !cloned.machine.serialNumber)) {
-      cloned.machine = { ...(cloned.machine || {}), serialNumber };
+// Read-only call through Decaid's account proxy (GET only, never writes).
+// Call only from an explicit user action so Decaid's native consent prompt is expected.
+export async function readDecentAccountViaProxy(
+  baseUrl,
+  { fetchImpl = fetch, token = getDecaidProxyToken() } = {},
+) {
+  if (!baseUrl) return { ok: false, state: 'unavailable' };
+  if (!token) return { ok: false, state: 'no_token' };
+  try {
+    const res = await fetchImpl(`${baseUrl}/api/v1/account/proxy/support/api/account`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) return { ok: false, state: 'unlinked', status: 401 };
+    if (res.status === 403) return { ok: false, state: 'denied', status: 403 };
+    if (data?.error === 'invalid_token') return { ok: false, state: 'unlinked', status: 401 };
+    if (!res.ok || data?.ok === false) {
+      return { ok: false, state: 'unavailable', status: res.status };
     }
-    return cloned;
+    return {
+      ok: true,
+      state: 'granted',
+      email: typeof data.email === 'string' ? data.email : '',
+      name: typeof data.name === 'string' ? data.name : '',
+    };
+  } catch {
+    return { ok: false, state: 'unavailable' };
   }
-
-  const samples = Array.isArray(shot?.samples) ? shot.samples : [];
-  const startIso = shot?.createdAt ? new Date(shot.createdAt).toISOString() : new Date().toISOString();
-  return {
-    id: String(shot?.id || `cremaflow-${Date.now()}`),
-    timestamp: startIso,
-    machine: {
-      name: machineName || 'DE1',
-      serialNumber: serialNumber || 'DEMO-DE1',
-    },
-    workflow: {
-      profile: profile?.raw || {
-        title: shot?.profileTitle?.en || shot?.profileTitle?.zh || 'CremaFlow Profile',
-        target_weight: Number(shot?.targetYield || shot?.yield || 36),
-        steps: (profile?.steps || []).map((s) => ({
-          name: s.name?.en || s.name?.zh || 'Step',
-          pump: s.pump || 'pressure',
-          pressure: Number(s.pressure) || 0,
-          flow: Number(s.flow) || 0,
-          seconds: Number(s.duration) || 10,
-          temperature: Number(profile?.temp || shot?.temp || 92),
-        })),
-      },
-      context: {
-        targetDoseWeight: Number(shot?.dose || 18),
-        targetYield: Number(shot?.targetYield || shot?.yield || 36),
-      },
-    },
-    annotations: {
-      actualDoseWeight: Number(shot?.dose || 18),
-      actualYield: Number(shot?.yield || 0),
-      espressoNotes: shot?.note || '',
-      coffeeName: shot?.beanZh || shot?.beanEn || '',
-      rating: shot?.rating || '',
-    },
-    measurements: samples.map((pt) => ({
-      elapsed: Number(pt.t) || 0,
-      machine: {
-        pressure: Number(pt.pressure) || 0,
-        flow: Number(pt.flow) || 0,
-        mixTemperature: Number(pt.temp) || 0,
-        groupTemperature: Number(pt.temp) || 0,
-      },
-      scale: {
-        weight: Number(pt.weight) || 0,
-        weightFlow: Number(pt.cupFlow) || 0,
-      },
-    })),
-  };
 }
 
-export async function uploadShotToDecent(token, payload, { replace = false, fetchImpl = fetch } = {}) {
-  if (!token) throw new Error('Missing Decent API token');
-  const url = `${CLOUD_BASE}/shot_upload${replace ? '?replace=1' : ''}`;
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (data?.error === 'invalid_token') throw Object.assign(new OAuthError('INVALID_TOKEN'), { status: 401 });
-  if (!res.ok || data?.ok === false) {
-    throw Object.assign(new Error(data?.error || data?.message || `HTTP ${res.status}`), { status: res.status });
-  }
-  return {
-    ok: true,
-    stored: Boolean(data.stored),
-    duplicate: Boolean(data.duplicate),
-    url: data.url || data.share_url || 'https://decentespresso.com/support/',
-    raw: data,
+export async function readShotUploaderStatus(baseUrl, { fetchImpl = fetch } = {}) {
+  const empty = {
+    checked: true,
+    installed: false,
+    available: false,
+    autoUpload: false,
+    lastUploaded: null,
+    lastUrl: '',
+    recentUploads: [],
+    pausedSerials: [],
+    authenticationPaused: false,
   };
+  if (!baseUrl) return empty;
+  try {
+    const res = await fetchImpl(`${baseUrl}/api/v1/plugins/${SHOT_UPLOADER_PLUGIN_ID}/status`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (res.status === 404) {
+      return { ...empty, available: true, installed: false };
+    }
+    if (!res.ok) return empty;
+    const data = await res.json().catch(() => ({}));
+    return {
+      checked: true,
+      installed: true,
+      available: true,
+      autoUpload: Boolean(data?.autoUpload),
+      lastUploaded: data?.lastUploaded ? String(data.lastUploaded) : null,
+      lastUrl: sanitizePublicShotUrl(data?.lastUrl),
+      recentUploads: Array.isArray(data?.recentUploads)
+        ? data.recentUploads
+            .filter((entry) => entry && typeof entry === 'object')
+            .map((entry) => ({
+              id: entry.id ? String(entry.id) : '',
+              localId: entry.localId ? String(entry.localId) : '',
+              sn: entry.sn ? String(entry.sn) : '',
+              url: sanitizePublicShotUrl(entry.url),
+              title: typeof entry.title === 'string' ? entry.title : '',
+              ts: Number.isFinite(Number(entry.ts)) ? Number(entry.ts) : null,
+            }))
+        : [],
+      pausedSerials: Array.isArray(data?.pausedSerials)
+        ? data.pausedSerials.map((sn) => String(sn)).filter(Boolean)
+        : [],
+      authenticationPaused: Boolean(data?.authenticationPaused),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+// Triggers Decaid Shot Uploader's manual latest-shot endpoint.
+// Never falls back to direct authentication or /api/v1/account/proxy write routes.
+export async function uploadLatestShotViaPlugin(baseUrl, { fetchImpl = fetch } = {}) {
+  if (!baseUrl) return { ok: false, skipped: false, error: 'Decaid API unavailable' };
+  try {
+    const res = await fetchImpl(`${baseUrl}/api/v1/plugins/${SHOT_UPLOADER_PLUGIN_ID}/upload`, {
+      method: 'POST',
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404) {
+      return { ok: false, skipped: false, missingPlugin: true, error: 'Shot Uploader plugin not installed' };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        skipped: false,
+        status: res.status,
+        error: typeof data?.error === 'string' ? data.error : `HTTP ${res.status}`,
+      };
+    }
+    if (data?.ok) {
+      return {
+        ok: true,
+        skipped: false,
+        id: data.id ? String(data.id) : '',
+        url: sanitizePublicShotUrl(data.url),
+      };
+    }
+    return {
+      ok: false,
+      skipped: Boolean(data?.skipped),
+      error: typeof data?.error === 'string' ? data.error : 'Upload skipped',
+    };
+  } catch {
+    return { ok: false, skipped: false, error: 'Network error' };
+  }
+}
+
+export async function readLatestDecaidShotId(baseUrl, { fetchImpl = fetch } = {}) {
+  if (!baseUrl) return '';
+  try {
+    const res = await fetchImpl(`${baseUrl}/api/v1/shots/latest`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return '';
+    const data = await res.json().catch(() => ({}));
+    return data?.id ? String(data.id) : '';
+  } catch {
+    return '';
+  }
 }

@@ -1056,6 +1056,7 @@ export class DecaidBridge {
       sweetness: Number(meta.cremaSweetness) || 5,
       bitterness: Number(meta.cremaBitterness) || 5,
       note: String(a.espressoNotes || ''),
+      uploadedToDecent: Boolean(meta.uploaded_to_decent),
       samples,
     };
   }

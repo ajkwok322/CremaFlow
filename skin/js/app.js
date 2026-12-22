@@ -35,22 +35,23 @@ import {
   renderShareCardModal,
 } from './v120-ambient.js';
 import {
-  loadDecentCloudPrefs,
-  saveDecentCloudPrefs,
-  decentOAuthLogin,
-  decentCheckAccount,
-  isDecentTokenExpired,
-  refreshDecentSession,
-  CLOUD_STORAGE_KEY,
-  OAuthError,
-  decentLogout,
-  buildShotRecordPayload,
-  uploadShotToDecent,
+  clearLegacyDecentCredentials,
+  createInitialDecentState,
+  findRecentUpload,
+  getDecaidProxyToken,
+  isShotUploaded,
+  readDecaidAccountStatus,
+  readDecentAccountViaProxy,
+  readLatestDecaidShotId,
+  readShotUploaderStatus,
+  shotUploadActionState,
+  shotUploaderUiUrl,
+  uploadLatestShotViaPlugin,
 } from './decent-cloud.js';
 
 const AUTHOR = 'AJ';
 const STORAGE_KEY = 'yingbei_cremaflow_prefs_v1';
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 const UPDATE_DISMISS_KEY = 'cremaflow_update_dismissed_v1';
 const UPDATE_CHECK_KEY = 'cremaflow_update_checked_v1';
 const PINNED_GHOST_KEY = 'cremaflow_pinned_ghost_v1';
@@ -159,20 +160,19 @@ const ui = {
   showResistance: false,
   recipeLocked: Boolean(saved.recipeLocked),
   profileDetailId: null,
-  decentCloud: loadDecentCloudPrefs(),
-  decentCloudBusy: false,
-  decentCloudError: '',
+  decentCloud: createInitialDecentState(),
+  latestDecaidShotId: '',
   toast: null,
   confirmModal: null,
 };
+
+clearLegacyDecentCredentials();
 
 let extractChart = null;
 let historyChart = null;
 let sceneAnimator = null;
 const sceneMotion = {};
 let lastStop = null;
-let pendingAutoUploadSessionId = null;
-const autoUploadedShotIds = new Set();
 
 function isActiveRunState(st) {
   return ['espresso', 'steam', 'hotwater', 'flush', 'steamrinse', 'cleaning', 'descaling', 'airpurge'].includes(st);
@@ -249,18 +249,9 @@ function syncLiveRecap(state) {
       ui.recapShot = { ...ui.recapShot, id: null, detailLoaded: false, syncStatus: 'unconfirmed' };
     }
   }
-  if (sync.status === 'matched' && sync.shot?.id && pendingAutoUploadSessionId === sync.sessionId) {
-    pendingAutoUploadSessionId = null;
-    if (
-      ui.decentCloud.token &&
-      ui.decentCloud.autoUpload &&
-      !ui.decentCloud.uploadedIds?.[sync.shot.id] &&
-      !autoUploadedShotIds.has(sync.shot.id)
-    ) {
-      autoUploadedShotIds.add(sync.shot.id);
-      const targetShot = ui.recapShot?.id === sync.shot.id ? ui.recapShot : sync.shot;
-      triggerDecentShotUpload(targetShot, true);
-    }
+  if (sync.status === 'matched' && sync.shot?.id) {
+    ui.latestDecaidShotId = String(sync.shot.id);
+    if (bridge.state.mode === 'live') void refreshDecentStatus({ silent: true });
   }
 }
 function displayFrame(state) {
@@ -279,183 +270,180 @@ function stoppedDock(state) {
     <button class="btn-primary${isGhc ? ' is-ghc' : ''}" data-action="${action}">${ghcUnknown ? tr('确认启动方式中', 'Checking mode') : isGhc ? tr('机身启动', 'Machine Start') : `▶ ${tr('重新开始', 'Restart')}`}</button>
   </div>`;
 }
-function clearDecentSession() {
-  clearTimeout(decentRenewTimer);
-  ui.decentCloud = { token: '', refreshToken: '', expiresAt: null, email: '', name: '', autoUpload: false, uploadedIds: ui.decentCloud.uploadedIds || {} };
-  ui.decentCloudError = '';
-  if (!saveDecentCloudPrefs(ui.decentCloud)) {
-    try { localStorage.removeItem(CLOUD_STORAGE_KEY); } catch {}
-  }
-}
-
-// If removal also failed, ignore the stale grant until an explicit sign-in.
-let failedDecentSession;
-function persistDecentGrant() {
-  if (saveDecentCloudPrefs(ui.decentCloud)) return true;
-  clearDecentSession();
-  failedDecentSession = ui.decentCloud;
-  ui.decentCloudError = tr('无法保存 Decent 授权，请检查浏览器存储空间和权限后重新登录', 'Could not save Decent authorization. Check browser storage space and permissions, then sign in again.');
-  showToast(ui.decentCloudError);
-  return false;
-}
-
-function requireDecentLogin() {
-  clearDecentSession();
-  ui.decentCloudError = tr('Decent 授权已失效，请在设置 → 关于中重新登录', 'Decent authorization expired. Sign in again in Settings → About.');
-  showToast(ui.decentCloudError);
-}
-
-const decentRenewals = new WeakMap();
-const decentLeadMs = 5 * 60_000;
-let decentRenewTimer;
-
-function scheduleDecentRenewal(session, delay) {
-  if (session !== ui.decentCloud) return;
-  clearTimeout(decentRenewTimer);
-  if (!session.token || (delay == null && !session.expiresAt)) return;
-  const lead = session.refreshToken ? decentLeadMs : 0;
-  const wait = delay ?? Math.max(1000, session.expiresAt - Date.now() - lead, (session.expiresAt - Date.now()) / 2);
-  decentRenewTimer = setTimeout(resumeDecentSession, Math.min(wait, 2147483647));
-}
-
-// A different tab may have rotated credentials or signed out during a request.
-function currentDecentSession(session) {
-  if (session !== ui.decentCloud || session === failedDecentSession) return false;
-  const stored = loadDecentCloudPrefs();
-  if (stored.token === session.token && stored.refreshToken === session.refreshToken) return true;
-  ui.decentCloud = stored;
-  ui.decentCloudError = '';
-  if (stored.expired) requireDecentLogin();
-  else {
-    scheduleDecentRenewal(stored);
-    render();
-  }
-  return false;
-}
-
-async function ensureDecentToken(session, force = false) {
-  if (!currentDecentSession(session) || !session.token) throw new Error('Signed out');
-  const state = decentRenewals.get(session) || { delay: 0, retryAt: 0 };
-  if (state.pending) return state.pending;
-  if (!session.refreshToken) {
-    if (force || isDecentTokenExpired(session)) {
-      requireDecentLogin();
-      throw new Error('Authorization expired');
-    }
-    scheduleDecentRenewal(session);
-    return;
-  }
-  if (!force && !state.retryAt && (!session.expiresAt || session.expiresAt > Date.now() + decentLeadMs)) {
-    scheduleDecentRenewal(session);
-    return;
-  }
-  if (Date.now() < state.retryAt) {
-    if (!force && !isDecentTokenExpired(session)) return;
-    throw new Error('Retry later');
-  }
-
-  async function rotate() {
-    if (!currentDecentSession(session)) throw new Error('Session changed');
-    try {
-      const rotated = await refreshDecentSession(session.refreshToken);
-      if (!currentDecentSession(session)) throw new Error('Session changed');
-      Object.assign(session, rotated);
-      if (!persistDecentGrant()) throw new Error('Authorization storage failed');
-      state.delay = state.retryAt = 0;
-      scheduleDecentRenewal(session);
-    } catch (err) {
-      if (!currentDecentSession(session)) throw err;
-      if (err?.permanent ?? (err?.code === 'invalid_grant')) {
-        requireDecentLogin();
-      } else {
-        state.delay = Math.min(300_000, state.delay * 2 || 5000);
-        state.retryAt = Date.now() + state.delay;
-        scheduleDecentRenewal(session, state.delay);
-        if (!force && !isDecentTokenExpired(session)) return;
-      }
-      throw err;
-    }
-  }
-  decentRenewals.set(session, state);
-  const locks = globalThis.navigator?.locks;
-  state.pending = (locks ? locks.request(CLOUD_STORAGE_KEY, rotate) : rotate())
-    .finally(() => { state.pending = null; });
-  return state.pending;
-}
-
-function resumeDecentSession() {
-  const session = ui.decentCloud;
-  if (session.token) void ensureDecentToken(session).catch(() => {});
-}
-
-async function withDecentToken(session, request) {
-  await ensureDecentToken(session);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (!currentDecentSession(session)) throw new Error('Session changed');
-    const token = session.token;
-    try {
-      return await request(token);
-    } catch (err) {
-      if (err?.status !== 401 || !currentDecentSession(session)) throw err;
-      if (attempt) {
-        if (token === session.token) requireDecentLogin();
-        throw err;
-      }
-      if (token === session.token) await ensureDecentToken(session, true);
-    }
-  }
-}
-
-async function checkSavedDecentAccount() {
-  const session = ui.decentCloud;
-  if (session.expired) return requireDecentLogin();
-  if (session.token) await withDecentToken(session, decentCheckAccount).catch(() => {});
-}
-
 function omitWorkspaceCredentials(key, value) {
-  if (/^(?:decentCloud|(?:access|refresh|id)?_?token|password|authorization)$/i.test(key)) return undefined;
-  if (value && (value === ui.decentCloud.token || value === ui.decentCloud.refreshToken)) return undefined;
+  if (/^(?:decentCloud|(?:access|refresh|id)?_?token|password|authorization|reaprime-proxy-token)$/i.test(key)) return undefined;
+  const proxyToken = getDecaidProxyToken();
+  if (proxyToken && value === proxyToken) return undefined;
   return value;
 }
 
-async function triggerDecentShotUpload(shot, silent = false) {
-  if (!shot || !ui.decentCloud.token || ui.decentCloudBusy) return;
-  const session = ui.decentCloud;
-  ui.decentCloudBusy = true;
+let decentRefreshSeq = 0;
+async function refreshDecentStatus({ silent = true } = {}) {
+  const seq = ++decentRefreshSeq;
+  if (bridge.state.mode !== 'live') {
+    ui.decentCloud = {
+      ...createInitialDecentState(),
+      checked: true,
+    };
+    ui.latestDecaidShotId = '';
+    if (!silent) render();
+    return;
+  }
+  const [acct, uploader, latestId] = await Promise.all([
+    readDecaidAccountStatus(bridge.baseUrl),
+    readShotUploaderStatus(bridge.baseUrl),
+    readLatestDecaidShotId(bridge.baseUrl),
+  ]);
+  if (seq !== decentRefreshSeq) return;
+  const sameLink = acct.linked && ui.decentCloud.linked;
+  ui.decentCloud = {
+    ...ui.decentCloud,
+    checked: true,
+    available: acct.available,
+    linked: acct.linked,
+    proxyConsentState: acct.linked ? (sameLink ? ui.decentCloud.proxyConsentState : 'idle') : acct.available ? 'unlinked' : 'unavailable',
+    email: sameLink ? ui.decentCloud.email : '',
+    name: sameLink ? ui.decentCloud.name : '',
+    uploader,
+    error: '',
+  };
+  if (latestId) ui.latestDecaidShotId = latestId;
+  render();
+}
+
+async function verifyDecentAccountWithConsent() {
+  if (ui.decentCloud.busy) return;
+  if (bridge.state.mode !== 'live') {
+    showToast(tr('请先连接 Decaid 后在账号设置中登录', 'Connect to Decaid and sign in via Decent Account settings'));
+    return;
+  }
+  ui.decentCloud = { ...ui.decentCloud, busy: true, error: '' };
   render();
   try {
-    let rawDecaidShot = null;
-    if (bridge.state.mode === 'live' && shot.id) {
-      try {
-        rawDecaidShot = await bridge.api('GET', '/shots/' + encodeURIComponent(shot.id));
-      } catch {}
-      if (rawDecaidShot && String(rawDecaidShot.id) !== shot.id) throw new Error('Shot ID mismatch');
-    }
-    const profile = (bridge.state.profiles || []).find((p) => p.id === shot.profileId) || bridge.getActiveProfile();
-    const payload = buildShotRecordPayload(shot, {
-      profile,
-      machineName: bridge.state.machineName,
-      serialNumber: rawDecaidShot?.machine?.serialNumber || '',
-      rawDecaidShot,
-    });
-    const alreadyUploaded = Boolean(ui.decentCloud.uploadedIds?.[shot.id]);
-    if (session !== ui.decentCloud) return;
-    const res = await withDecentToken(session, token => uploadShotToDecent(token, payload, { replace: alreadyUploaded }));
-    if (!currentDecentSession(session)) return;
-    ui.decentCloud.uploadedIds = { ...(ui.decentCloud.uploadedIds || {}), [shot.id]: Date.now() };
-    saveDecentCloudPrefs(ui.decentCloud);
-    if (alreadyUploaded) {
-      showToast(tr('☁ 已更新 Decent 云端曲线记录', '☁ Updated shot on Decent Cloud'));
-    } else if (res.duplicate) {
-      showToast(tr('☁ 该曲线已存在于 Decent 云端', '☁ Shot already exists on Decent Cloud'));
+    const res = await readDecentAccountViaProxy(bridge.baseUrl);
+    if (res.ok) {
+      ui.decentCloud = {
+        ...ui.decentCloud,
+        linked: true,
+        available: true,
+        proxyConsentState: 'granted',
+        email: res.email,
+        name: res.name,
+        error: '',
+      };
+      showToast(tr('已通过 Decaid 只读代理读取账号信息', 'Verified account via Decaid read-only proxy'));
+    } else if (res.state === 'denied') {
+      ui.decentCloud = {
+        ...ui.decentCloud,
+        proxyConsentState: 'denied',
+        email: '',
+        name: '',
+        error: tr('Decaid 未授予只读账号访问权限，请在 Decaid 设置中允许或继续使用本地功能。', 'Account access was not granted in Decaid. Allow it in Decaid or keep using local features.'),
+      };
+    } else if (res.state === 'unlinked') {
+      ui.decentCloud = {
+        ...ui.decentCloud,
+        linked: false,
+        proxyConsentState: 'unlinked',
+        email: '',
+        name: '',
+        error: tr('Decaid 尚未登录 Decent 账号，请前往 Decaid 的 Decent Account 设置登录。', 'No Decent account is linked in Decaid. Sign in under Decaid → Decent Account.'),
+      };
+    } else if (res.state === 'no_token') {
+      ui.decentCloud = {
+        ...ui.decentCloud,
+        proxyConsentState: 'no_token',
+        email: '',
+        name: '',
+        error: tr('当前页面未收到 Decaid 只读代理令牌，请通过 Decaid 入口打开本皮肤。', 'Decaid did not inject a read-only proxy token. Open this skin through Decaid.'),
+      };
     } else {
-      showToast(tr('☁ 已上传至 Decent 官方云端', '☁ Uploaded to Decent Cloud'));
+      ui.decentCloud = {
+        ...ui.decentCloud,
+        proxyConsentState: 'unavailable',
+        email: '',
+        name: '',
+        error: tr('无法连接到 Decent 账号代理，本地功能不受影响。', 'Could not reach the Decent account proxy. Local features continue working.'),
+      };
     }
-  } catch (err) {
-    if (session !== ui.decentCloud) return;
-    if (!silent) showToast(tr('☁ 上传失败，请稍后重试', '☁ Upload failed. Please try again later.'));
   } finally {
-    ui.decentCloudBusy = false;
+    ui.decentCloud = { ...ui.decentCloud, busy: false };
+    render();
+  }
+}
+
+function shotUploadButtonMeta(shot) {
+  const action = shotUploadActionState({
+    mode: bridge.state.mode,
+    shot,
+    latestShotId: ui.latestDecaidShotId,
+    uploader: ui.decentCloud.uploader,
+    busy: ui.decentCloud.busy,
+  });
+  const uploaded = isShotUploaded(shot, ui.decentCloud.uploader);
+  const recent = findRecentUpload(ui.decentCloud.uploader, shot?.id);
+  const titles = {
+    demo: tr('演示模式不可上传，请在 Decaid 真机模式使用 Shot Uploader', 'Unavailable in demo mode; use Decaid Shot Uploader on a live machine'),
+    missing_shot: tr('记录尚未同步完成', 'Shot record is not synced yet'),
+    already_uploaded_no_replace: tr('已同步至 Decent；Shot Uploader 暂不支持从皮肤手动重传/替换', 'Already synced. Manual replace is not supported by Shot Uploader yet.'),
+    uploader_unavailable: tr('未连接到 Decaid Shot Uploader 插件', 'Decaid Shot Uploader plugin is unavailable'),
+    uploader_missing: tr('请先在 Decaid 插件设置中安装并启用 Decent shot upload', 'Install and enable Decent shot upload in Decaid plugin settings'),
+    auth_paused: tr('上传已暂停，请在 Decaid 的 Decent Account 设置重新登录', 'Uploads paused. Sign in again under Decaid → Decent Account.'),
+    busy: tr('正在调用 Shot Uploader…', 'Uploading via Shot Uploader…'),
+    not_latest_shot: tr('Shot Uploader 目前仅支持手动上传最新一杯，暂不支持指定历史记录 ID 上传', 'Shot Uploader only supports uploading the latest shot manually; arbitrary history IDs are not supported yet.'),
+    ok: tr('通过 Decaid Shot Uploader 上传本杯', 'Upload this latest shot via Decaid Shot Uploader'),
+  };
+  let label;
+  if (ui.decentCloud.busy && action.reason === 'busy') label = tr('上传中…', 'Uploading…');
+  else if (uploaded) label = tr('☁ 已同步 ✓', '☁ Synced ✓');
+  else label = tr('☁ 上传 Decent', '☁ Upload');
+  return { ...action, uploaded, recent, label, title: titles[action.reason] || '' };
+}
+
+function renderShotUploadButton(shot, className, activeClass = 'is-active') {
+  const meta = shotUploadButtonMeta(shot);
+  const link = meta.recent?.url
+    ? `<a class="${className}" href="${esc(meta.recent.url)}" target="_blank" rel="noopener noreferrer" title="${esc(tr('在 decentespresso.com 查看', 'View on decentespresso.com'))}">${tr('☁ 已同步 ↗', '☁ Synced ↗')}</a>`
+    : '';
+  if (meta.uploaded && link) return link;
+  return `<button class="${className} ${meta.uploaded ? activeClass : ''}" data-action="decent-upload-shot" data-id="${esc(shot.id)}" title="${esc(meta.title)}" ${meta.allowed ? '' : 'disabled aria-disabled="true"'}>${meta.label}</button>`;
+}
+
+async function triggerShotUploaderUpload(shot) {
+  if (!shot?.id || ui.decentCloud.busy) return;
+  if (bridge.state.mode !== 'live') {
+    showToast(tr('演示模式不支持云端上传', 'Cloud upload is unavailable in demo mode'));
+    return;
+  }
+  ui.decentCloud = { ...ui.decentCloud, busy: true };
+  render();
+  try {
+    const latestId = await readLatestDecaidShotId(bridge.baseUrl);
+    if (latestId) ui.latestDecaidShotId = latestId;
+    const gate = shotUploadActionState({
+      mode: bridge.state.mode,
+      shot,
+      latestShotId: ui.latestDecaidShotId,
+      uploader: ui.decentCloud.uploader,
+      busy: false,
+    });
+    if (!gate.allowed) {
+      showToast(shotUploadButtonMeta(shot).title || tr('当前记录不可通过 Shot Uploader 手动上传', 'This shot cannot be uploaded via Shot Uploader right now'));
+      return;
+    }
+    const res = await uploadLatestShotViaPlugin(bridge.baseUrl);
+    if (res.ok) {
+      showToast(tr('☁ 已通过 Decaid Shot Uploader 上传', '☁ Uploaded via Decaid Shot Uploader'));
+    } else if (res.skipped) {
+      showToast(tr(`☁ Shot Uploader 已跳过：${res.error}`, `☁ Shot Uploader skipped: ${res.error}`));
+    } else if (res.missingPlugin) {
+      showToast(tr('请先在 Decaid 安装并启用 Decent shot upload 插件', 'Install and enable Decent shot upload in Decaid first'));
+    } else {
+      showToast(tr('☁ 上传失败，请检查 Decaid 账号与 Shot Uploader 状态', '☁ Upload failed. Check Decaid account and Shot Uploader status.'));
+    }
+    await refreshDecentStatus({ silent: true });
+  } finally {
+    ui.decentCloud = { ...ui.decentCloud, busy: false };
     render();
   }
 }
@@ -706,14 +694,12 @@ const bridge = new DecaidBridge(
         const grams = state.stopped.live?.weight;
         lastYield = { mode: state.mode, grams: state.stopped.scaleStale ? null : grams };
       }
-      pendingAutoUploadSessionId = null;
       ui.recapShot = null;
       ui.extractScrub = null;
       ui.page = state.stopped.kind === 'espresso' ? 'extract' : 'steam';
       if (ui.page === 'steam') ui.steamTab = state.stopped.kind === 'steam' ? 'steam' : 'water';
       render();
     } else if (state.machineState === 'espresso' && prevMachineState !== 'espresso') {
-      pendingAutoUploadSessionId = null;
       ui.recapShot = null;
       ui.extractScrub = null;
       ui.copilotTaste = null;
@@ -762,16 +748,8 @@ const bridge = new DecaidBridge(
                 interrupted: false,
               };
           ui.page = 'extract';
-          if (ui.decentCloud.token && ui.decentCloud.autoUpload) {
-            if (confirmedShot?.id) {
-              if (!ui.decentCloud.uploadedIds?.[confirmedShot.id] && !autoUploadedShotIds.has(confirmedShot.id)) {
-                autoUploadedShotIds.add(confirmedShot.id);
-                triggerDecentShotUpload(ui.recapShot, true);
-              }
-            } else if (sync?.sessionId != null) {
-              pendingAutoUploadSessionId = sync.sessionId;
-            }
-          }
+          if (confirmedShot?.id) ui.latestDecaidShotId = String(confirmedShot.id);
+          void refreshDecentStatus({ silent: true });
         } else {
           ui.recapShot = null;
           ui.page = 'ready';
@@ -1221,7 +1199,7 @@ function renderSubBar(state) {
       }
       ${
         isRecap && recapShot?.id
-          ? `<button class="subbar-chip ${ui.decentCloud.uploadedIds?.[recapShot.id] ? 'is-active' : ''}" data-action="decent-upload-shot" data-id="${esc(recapShot.id)}" ${ui.decentCloudBusy ? 'disabled' : ''}>${ui.decentCloudBusy ? tr('上传中…', 'Uploading…') : ui.decentCloud.uploadedIds?.[recapShot.id] ? tr('☁ 已同步 Decent ✓', '☁ Synced ✓') : tr('☁ 上传 Decent', '☁ Decent Cloud')}</button>
+          ? `${renderShotUploadButton(recapShot, 'subbar-chip', 'is-active')}
              <button class="subbar-chip" data-action="v120-open-share" data-id="${esc(recapShot.id)}">↗ ${tr('分享卡片', 'Share')}</button>`
           : isRecap && state.mode === 'live'
             ? `<span class="subbar-chip is-sync-pending" role="status">${recapShot?.syncStatus === 'unconfirmed' ? tr('等待同步（暂不可评分/上传）', 'Waiting for sync') : tr('正在同步本杯记录…', 'Syncing shot record…')}</span>`
@@ -3069,7 +3047,7 @@ function renderHistoryPage(state) {
           <button class="pill-btn sm ${ui.showResistance ? 'active' : ''}" data-action="toggle-resistance">${tr('阻力曲线', 'Resistance')}</button>
           <button class="pill-btn sm ${ui.compareShotId === shot.id ? 'active' : ''}" data-action="v120-set-compare" data-id="${esc(shot.id)}">${ui.compareShotId === shot.id ? tr('对比基准 ✓', 'Base ✓') : tr('设为对比杯', 'Compare')}</button>
           <button class="pill-btn sm ${isPinned ? 'active' : ''}" data-action="v120-pin-ghost" data-id="${esc(shot.id)}">${isPinned ? tr('已设参考线 ✓', 'Pinned ✓') : tr('设为参考线', 'Pin reference')}</button>
-          <button class="pill-btn sm ${ui.decentCloud.uploadedIds?.[shot.id] ? 'active' : ''}" data-action="decent-upload-shot" data-id="${esc(shot.id)}" ${ui.decentCloudBusy ? 'disabled' : ''}>${ui.decentCloudBusy ? tr('上传中…', 'Uploading…') : ui.decentCloud.uploadedIds?.[shot.id] ? tr('☁ 已同步 ✓', '☁ Synced ✓') : tr('☁ 上传 Decent', '☁ Decent Cloud')}</button>
+          ${renderShotUploadButton(shot, 'pill-btn sm', 'active')}
           <button class="pill-btn sm" data-action="v120-open-share" data-id="${esc(shot.id)}">↗ ${tr('分享', 'Share')}</button>
         </div>
       </div>
@@ -3513,31 +3491,83 @@ function renderSettingsPage(state) {
       ${renderScheduleAndCalSections(ui, esc, tr)}
       ${renderUpdatesAndSyncBlock(ui, bridge, esc, tr)}
       <div class="settings-section" data-section="about">
-        <div class="eyebrow">${tr('DECENT 官方云端曲线同步（decentespresso.com）', 'DECENT OFFICIAL CLOUD SHOT UPLOAD')}</div>
-        ${
-          ui.decentCloud.token
-            ? `<div class="setting-row">
-                <div>
-                  <div class="setting-row-title">${tr('已连接 Decent 账号', 'Connected to Decent Cloud')} · ${esc(ui.decentCloud.email || ui.decentCloud.name || 'Decent')}</div>
-                  <div class="setting-row-desc">${tr('复盘页与历史页可一键上传萃取曲线至 Decent 云端归档与分享。', 'Upload shots from Shot Recap or History directly to your Decent account.')}</div>
-                </div>
-                <button class="pill-btn sm" data-action="decent-cloud-logout" ${ui.decentCloudBusy ? 'disabled' : ''}>${tr('退出登录', 'Sign Out')}</button>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-row-title">${tr('真机萃取完成自动上传', 'Auto-upload Live Shots')}</div>
-                  <div class="setting-row-desc">${tr('仅在 Live 真机模式正常完成萃取后自动上传至 Decent 云端。', 'Automatically upload completed live shots to Decent Cloud.')}</div>
-                </div>
-                <button class="toggle ${ui.decentCloud.autoUpload ? 'on' : ''}" data-action="decent-cloud-toggle-auto"></button>
-              </div>`
-            : `<div class="setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
-                <div class="setting-row-desc">${tr('在 Decent 官网页面安全登录后，即可一键上传萃取曲线至 decentespresso.com。密码只在 decentespresso.com 输入，CremaFlow 不接触密码，本机保存访问令牌和刷新令牌。', 'Sign in on Decent\'s own website to upload shots to decentespresso.com. Your password is only ever typed on decentespresso.com; CremaFlow never sees it. Access and refresh tokens are stored on this device.')}</div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <button class="pill-btn sm active" data-action="decent-cloud-login" ${ui.decentCloudBusy ? 'disabled' : ''}>${ui.decentCloudBusy ? tr('等待 Decent 登录…', 'Waiting for Decent sign-in…') : tr('使用 Decent 账号登录', 'Sign in with Decent')}</button>
-                </div>
-                ${ui.decentCloudError ? `<div style="font-size:12px;color:var(--temp);">${esc(ui.decentCloudError)}</div>` : ''}
-              </div>`
-        }
+        <div class="eyebrow">${tr('DECENT 账号与云端上传（由 Decaid 统一管理）', 'DECENT ACCOUNT & SHOT UPLOADER (MANAGED BY DECAID)')}</div>
+        ${(() => {
+          const dc = ui.decentCloud;
+          const up = dc.uploader || {};
+          const uiUrl = bridge.state.mode === 'live' ? shotUploaderUiUrl(bridge.baseUrl) : '';
+          const accountTitle =
+            bridge.state.mode !== 'live'
+              ? tr('演示模式（未连接 Decaid）', 'Demo mode (Decaid not connected)')
+              : !dc.available
+                ? tr('暂未连接到 Decaid 账号服务', 'Decaid account service unavailable')
+                : dc.linked
+                  ? `${tr('Decaid 已登录 Decent 账号', 'Decent account linked in Decaid')}${dc.email || dc.name ? ` · ${esc(dc.email || dc.name)}` : ''}`
+                  : tr('Decaid 尚未登录 Decent 账号', 'No Decent account linked in Decaid');
+          const accountDesc =
+            dc.linked && bridge.state.mode === 'live'
+              ? tr(
+                  'CremaFlow 不再独立登录或保存任何 Decent 令牌。点击下方按钮将通过 Decaid 只读账号代理读取账号信息（首次需在 Decaid 同意授权）。',
+                  'CremaFlow no longer signs in separately or stores Decent tokens. Checking account info uses Decaid\'s read-only proxy with your consent in Decaid.',
+                )
+              : tr(
+                  '所有本地功能均可正常使用。如需关联或切换账号，请前往 Decaid 的 Decent Account 设置页登录；升级时已自动清除旧版保存的访问与刷新令牌。',
+                  'All local features keep working offline. To link an account, open Decaid → Decent Account. Any legacy tokens saved by earlier versions are cleared on upgrade.',
+                );
+          const uploaderTitle =
+            bridge.state.mode !== 'live'
+              ? tr('Shot Uploader 插件：演示模式不可用', 'Shot Uploader: unavailable in demo mode')
+              : !up.available
+                ? tr('Shot Uploader 插件：状态不可用', 'Shot Uploader: status unavailable')
+                : !up.installed
+                  ? tr('Shot Uploader 插件：未安装或未启用', 'Shot Uploader: not installed or disabled')
+                  : up.authenticationPaused
+                    ? tr('Shot Uploader 插件：上传已暂停（需在 Decaid 重新登录）', 'Shot Uploader: paused (re-authenticate in Decaid)')
+                    : tr(
+                        `Shot Uploader 插件已就绪 · 自动上传${up.autoUpload ? '已开启' : '未开启'}`,
+                        `Shot Uploader ready · Auto-upload ${up.autoUpload ? 'ON' : 'OFF'}`,
+                      );
+          return `<div class="setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+            <div>
+              <div class="setting-row-title">${accountTitle}</div>
+              <div class="setting-row-desc">${accountDesc}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button class="pill-btn sm" data-action="decent-refresh-status" ${dc.busy ? 'disabled' : ''}>${tr('刷新状态', 'Refresh Status')}</button>
+              ${
+                bridge.state.mode === 'live' && dc.linked
+                  ? `<button class="pill-btn sm active" data-action="decent-verify-account" ${dc.busy ? 'disabled' : ''}>${dc.busy ? tr('正在向 Decaid 请求授权…', 'Waiting for Decaid…') : tr('通过只读代理核验账号', 'Verify via Read-Only Proxy')}</button>`
+                  : ''
+              }
+            </div>
+            ${dc.error ? `<div style="font-size:12px;color:var(--temp);">${esc(dc.error)}</div>` : ''}
+          </div>
+          <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div>
+              <div class="setting-row-title">${uploaderTitle}</div>
+              <div class="setting-row-desc">${tr(
+                '上传与自动同步完全遵循 Decaid 的 Decent shot upload 插件设置与授权。请在 Decaid 插件设置中开启自动上传或管理序列号暂停状态。',
+                'Uploads and auto-sync follow Decaid\'s Decent shot upload plugin settings and consent. Manage Auto-Upload and machine links in Decaid plugin settings.',
+              )}</div>
+              ${
+                up.pausedSerials?.length
+                  ? `<div style="font-size:12px;color:var(--temp);margin-top:4px;">${tr('暂停上传的未关联序列号：', 'Paused unlinked serials: ')}${esc(up.pausedSerials.join(', '))}</div>`
+                  : ''
+              }
+              <div class="setting-row-desc" style="margin-top:4px;">${tr(
+                '当前插件未开放“指定历史记录 ID 上传”“手动重传/替换”及“皮肤内切换自动上传”，相关操作保持禁用，不请求更高代理权限。',
+                'Not yet exposed by Shot Uploader (kept disabled): arbitrary history-ID upload, manual replace, and skin-side auto-upload toggle.',
+              )}</div>
+            </div>
+            ${
+              up.installed && uiUrl
+                ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <a class="pill-btn sm" href="${esc(uiUrl)}" target="_blank" rel="noopener noreferrer">${tr('查看最近上传记录 ↗', 'Recent Uploads ↗')}</a>
+                  </div>`
+                : ''
+            }
+          </div>`;
+        })()}
       </div>
 
       <div class="settings-section" data-section="about">
@@ -5533,55 +5563,15 @@ document.addEventListener('click', async (ev) => {
   } else if (action === 'curve-undo' && curveSession?.undo.length) {
     curveSession.draft = curveSession.undo.pop();
     render();
-  } else if (action === 'decent-cloud-login') {
-    ui.decentCloudBusy = true;
-    ui.decentCloudError = '';
-    render();
-    try {
-      const auth = await decentOAuthLogin();
-      ui.decentCloud = { ...ui.decentCloud, ...auth };
-      if (!persistDecentGrant()) return;
-      resumeDecentSession();
-      showToast(tr('已连接 Decent 云端账号', 'Connected to Decent Cloud'));
-    } catch (err) {
-      const key = err instanceof OAuthError ? err.code : '';
-      const messages = {
-        CRYPTO_UNAVAILABLE: tr('请使用 HTTPS 或 localhost 打开 CremaFlow 后重新登录', 'Open CremaFlow over HTTPS or localhost and sign in again.'),
-        POPUP_BLOCKED: tr('登录窗口被拦截，请允许 Decaid 打开弹出窗口后重试', 'The sign-in window was blocked. Allow pop-ups for Decaid and try again.'),
-        CANCELLED: tr('已取消 Decent 登录', 'Decent sign-in was cancelled'),
-        TIMEOUT: tr('Decent 登录超时，请重试', 'Decent sign-in timed out. Please try again.'),
-        STATE_MISMATCH: tr('登录校验失败，请重新登录', 'Sign-in could not be verified. Please try again.'),
-        ACCESS_DENIED: tr('Decent 登录未获授权', 'Decent sign-in was denied'),
-      };
-      if (err?.status === 401 || key === 'INVALID_EXPIRY') requireDecentLogin();
-      else ui.decentCloudError = messages[key] || tr('登录失败，请重试', 'Sign-in failed. Please try again.');
-    } finally {
-      ui.decentCloudBusy = false;
-      render();
-    }
-  } else if (action === 'decent-cloud-logout') {
-    const token = ui.decentCloud.token;
-    clearDecentSession();
-    void decentLogout(token).catch(() => {});
-    showToast(tr('已退出 Decent 云端账号', 'Signed out of Decent Cloud'));
-    render();
-  } else if (action === 'decent-cloud-toggle-auto') {
-    if (!currentDecentSession(ui.decentCloud)) return;
-    ui.decentCloud.autoUpload = !ui.decentCloud.autoUpload;
-    saveDecentCloudPrefs(ui.decentCloud);
-    render();
+  } else if (action === 'decent-refresh-status') {
+    await refreshDecentStatus({ silent: false });
+  } else if (action === 'decent-verify-account') {
+    await verifyDecentAccountWithConsent();
   } else if (action === 'decent-upload-shot') {
     const id = el.dataset.id;
     const shot = (ui.recapShot?.id === id ? ui.recapShot : null) || bridge.state.history.find((s) => s.id === id);
     if (!shot) return;
-    if (!ui.decentCloud.token) {
-      ui.page = 'settings';
-      ui.settingsTab = 'about';
-      showToast(tr('请先在设置页登录 Decent 账号后再上传曲线', 'Sign in to Decent Cloud in Settings first'));
-      render();
-      return;
-    }
-    await triggerDecentShotUpload(shot, false);
+    await triggerShotUploaderUpload(shot);
   } else if (action === 'toggle-resistance') {
     ui.showResistance = !ui.showResistance;
     showToast(ui.showResistance ? tr('已开启粉饼阻力曲线 (P/F²)', 'Puck resistance curve (P/F²) ON') : tr('已关闭粉饼阻力曲线', 'Puck resistance curve OFF'));
@@ -5707,6 +5697,7 @@ document.addEventListener('change', async (ev) => {
         ui.pinnedGhost = snap.pinnedGhost;
         localStorage.setItem(PINNED_GHOST_KEY, JSON.stringify(snap.pinnedGhost));
       }
+      clearLegacyDecentCredentials();
       showToast(tr('工作台快照已恢复，刷新即可完全生效', 'Workspace restored. Reloading…'));
       setTimeout(() => location.reload(), 650);
     } catch {
@@ -6192,15 +6183,7 @@ bridge.init(false).then(async () => {
   }
   initDefaultFavoriteSlots();
   render();
-  window.addEventListener('pageshow', resumeDecentSession);
-  window.addEventListener('online', resumeDecentSession);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) resumeDecentSession();
-  });
-  window.addEventListener('storage', event => {
-    if (event.key === CLOUD_STORAGE_KEY || event.key === null) currentDecentSession(ui.decentCloud);
-  });
-  void checkSavedDecentAccount();
+  void refreshDecentStatus({ silent: true });
   setTimeout(async () => {
     try {
       if (bridge.mode !== 'live') return;

@@ -2,7 +2,7 @@
 
 **为 Decent Espresso 的 Decaid 平板设计的横屏咖啡工作台。** 从选豆、调整方案到萃取复盘，CremaFlow 把同一杯咖啡的准备、制作和记录连在一起。支持简体中文、繁體中文和 English，无需登录即可使用本地功能。
 
-[下载 v1.6.0 安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.6.0/cremaflow-1.6.0.zip) · [安装与更新](#安装与更新) · [功能入口](docs/入口速查.md) · [回归记录](docs/回归记录-v1.6.0.md) · [发布说明](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.6.0)
+[下载 v1.6.1 安装包](https://github.com/ajkwok322/CremaFlow/releases/download/v1.6.1/cremaflow-1.6.1.zip) · [安装与更新](#安装与更新) · [功能入口](docs/入口速查.md) · [回归记录](docs/回归记录-v1.6.0.md) · [发布说明](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.6.1)
 
 ## v1.6.0 · 全屏萃取与快捷调节
 
@@ -74,7 +74,7 @@
 ## 安装与更新
 
 1. 在 Decaid 的 **Skins → ⚙ → Install skin → GitHub Release** 中填写仓库名 `ajkwok322/CremaFlow`。Asset 留空，选择安装。
-2. 也可以下载 [cremaflow-1.6.0.zip](https://github.com/ajkwok322/CremaFlow/releases/download/v1.6.0/cremaflow-1.6.0.zip)，在 **ZIP file** 中直接导入，保留压缩格式。源码归档用于开发，请勿作为皮肤导入。
+2. 也可以下载 [cremaflow-1.6.1.zip](https://github.com/ajkwok322/CremaFlow/releases/download/v1.6.1/cremaflow-1.6.1.zip)，在 **ZIP file** 中直接导入，保留压缩格式。源码归档用于开发，请勿作为皮肤导入。
 3. 启用 **映杯 · 鎏金**。首次使用建议先在设置的「演示与关于」中试用。实机启动取决于 Decaid 和机身按键配置，启动方式未知时不会下发启动命令。
 4. 升级前可从设置导出工作台快照。演示方案副本存放在当前浏览器本地，清除数据或迁移设备前请另行导出重要方案。
 
@@ -86,6 +86,7 @@
 
 | Git 标签 | 皮肤版本 | 安装包 | 主要变化 |
 | --- | --- | --- | --- |
+| [v1.6.1](https://github.com/ajkwok322/CremaFlow/tree/v1.6.1) | 1.6.1 | cremaflow-1.6.1.zip | 移除皮肤独立 OAuth 与令牌存储，改用 Decaid 只读账号代理与 Shot Uploader 插件，升级自动清除旧凭据 |
 | [v1.6.0](https://github.com/ajkwok322/CremaFlow/tree/v1.6.0) | 1.6.0 | cremaflow-1.6.0.zip | 全屏液柱居中、底部实时参数栏、快捷面板正文遮挡 |
 | [v1.5.18](https://github.com/ajkwok322/CremaFlow/tree/v1.5.18) | 1.5.18 | cremaflow-1.5.18.zip | 提示音空闲预备、玻璃滑块、放大萃取动画和底部读数 |
 | [v1.5.15](https://github.com/ajkwok322/CremaFlow/tree/v1.5.15) | 1.5.15 | cremaflow-1.5.15.zip | 方案名直达详情、待机大曲线、实时曲线切换、短屏适配 |
@@ -99,37 +100,35 @@
 | [v1.4.0](https://github.com/ajkwok322/CremaFlow/tree/v1.4.0) | 1.4.0 | cremaflow-1.4.0.zip | E2 快捷面板、配方锁持久化、演示方案与设备状态、外部启动时收起弹窗、当前杯记录匹配、OAuth2 |
 | [v1.3.3](https://github.com/ajkwok322/CremaFlow/releases/tag/v1.3.3) | 1.3.3 | cremaflow-1.3.3.zip | 历史发行版，采用旧登录流程 |
 
-自 v1.4.0 起，标签中的 `skin/` 文件原样放在安装包根目录，另含仓库的 `LICENSE`。没有混淆、压缩改写或代码合并。源码附件 `CremaFlow-1.6.0-source.tar.gz` 还包括构建脚本、测试和独立部署的回调页。
+自 v1.4.0 起，标签中的 `skin/` 文件原样放在安装包根目录，另含仓库的 `LICENSE`。没有混淆、压缩改写或代码合并。源码附件 `CremaFlow-1.6.1-source.tar.gz` 还包括构建脚本与测试。
 
 ## 本地构建与验证
 
 使用 Node.js 22.16+、npm、Info-ZIP 的 zip 和 unzip。在 macOS 或 Linux 上运行以下命令。
 
 ```sh
-git clone --branch v1.6.0 --depth 1 https://github.com/ajkwok322/CremaFlow.git
+git clone --branch v1.6.1 --depth 1 https://github.com/ajkwok322/CremaFlow.git
 cd CremaFlow
 npm ci
 npm test
 npm run build
 cd dist
-shasum -a 256 -c cremaflow-1.6.0.zip.sha256
+shasum -a 256 -c cremaflow-1.6.1.zip.sha256
 ```
 
 构建脚本检查版本和资源引用，并把压缩包中的每个文件与源码逐字节比较。核对下载文件时，将安装包及其同名 .sha256 放在同一目录执行最后一行。测试使用模拟数据，不能代替真机验收。
 
-## Decent 云端登录
+## Decent 账号与 Shot Uploader 集成
 
-Decent 已确认注册 `cremaflow`。授权页已返回 HTTP 200，令牌接口也已返回跨域访问所需的 CORS 响应头。这两项检查没有覆盖真实账号登录、续期和上传的完整流程。本地功能无需登录。
+CremaFlow 不再内置独立 OAuth 登录流程，也不在浏览器存储中保存任何 Decent 访问令牌或刷新令牌。升级到 1.6.1 后会自动清除旧版保存的 `cremaflow.decentCloud.v1` 凭据数据。本地功能（演示、冲煮、方案、历史分析、分享卡片与快照备份）均无需登录即可使用。
 
-在快捷面板选择「云端同步」，或打开设置中的「演示与关于」，点击「使用 Decent 账号登录」。等待授权时按钮显示「等待 Decent 登录…」。只在 `decentespresso.com` 输入密码。连接后可从复盘页和历史页手动上传曲线。开启自动上传后，仅真机模式正常完成的萃取会自动上传。
-
-- **授权**　皮肤使用 [OAuth2 Authorization Code + PKCE](https://decentespresso.com/support/api/#oauth2) 的 S256 方法和随机 state。回调页只向完成握手的原窗口发送一次性授权结果。皮肤核对来源、窗口和 state 后交换令牌，通过 Bearer 认证访问云端。
-- **续期**　访问令牌通常有效 1 小时，以服务器返回的有效期为准。皮肤运行时会提前约 5 分钟尝试续期。刷新令牌只能使用一次，每次续期都会保存新的一对令牌。旧版登录若没有刷新令牌，到期后需重新登录。若刷新授权失效，也请重新登录。
-- **本机存储与退出**　访问令牌和刷新令牌保存在当前浏览器的本地存储中。同源脚本可以读取这些数据，请只在可信设备和环境中登录。清除站点数据或更换浏览器后需重新登录。共用设备上请主动退出。退出时会清除本地凭据，并尝试向 Decent 发送退出和撤销请求。离线或请求失败时，服务端令牌仍可能有效。
+- **账号状态与只读代理**　皮肤仅通过 Decaid 的 `GET /api/v1/account/decent` 检查账号是否关联。如需读取 `decentespresso.com` 账号信息，仅在用户主动点击「通过只读代理核验账号」时，携带 Decaid 注入的内存只读令牌（`window.__REA_PROXY_TOKEN__` / `meta[name="reaprime-proxy-token"]`）发起 `GET /api/v1/account/proxy/support/api/account`，并遵循 Decaid 原生授权弹窗。账号未关联、未授权或不可用时，保持本地功能正常工作，并引导用户在 Decaid 的 **Decent Account** 设置中管理登录。
+- **曲线上传与自动同步**　完全交由 Decaid 的 **Decent shot upload** 插件（`shot-upload.reaplugin`）负责，遵守其设置与授权：
+  - 皮肤通过 `GET /api/v1/plugins/shot-upload.reaplugin/status` 只读展示插件状态、自动上传开关、未关联序列号暂停与认证暂停提示，并提供最近上传记录页面链接。
+  - 在真机模式下，仅对最新一杯且尚未上传的记录启用 `POST /api/v1/plugins/shot-upload.reaplugin/upload`。
+  - **暂未支持并保持禁用的工作流**（不申请更宽的代理权限，也不回退到直接认证）：指定任意历史记录 ID 手动上传、从皮肤手动重传/替换已上传记录、以及在皮肤内切换自动上传开关（请在 Decaid 插件设置中管理）。
 
 主界面的「同步」用于读取机器状态。真机已连接、状态数据仍新鲜且没有正在执行的操作时，休眠中也可只读同步，不会唤醒机器或上传曲线。
-
-部署要求包括支持 Web Crypto 的安全上下文（HTTPS 或 localhost）、弹窗与 window.opener、允许跨域读取令牌响应的服务端配置。客户端标识为 `cremaflow`，固定回调地址为 [https://ajkwok322.github.io/CremaFlow/callback.html](https://ajkwok322.github.io/CremaFlow/callback.html)。该页面由 gh-pages 分支提供，对应仓库根目录的 [callback.html](callback.html)。自行部署时请向 Decent 申请自己的客户端与精确回调地址，并同步更新 [OAuth 配置](skin/js/decent-cloud.js)。
 
 ## 许可证
 
